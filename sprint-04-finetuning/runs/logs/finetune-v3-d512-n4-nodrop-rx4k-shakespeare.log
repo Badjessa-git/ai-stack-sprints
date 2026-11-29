@@ -1,0 +1,28 @@
+loaded /Users/badjessab/projects/ai_stack/ai-stack-sprints/sprint-03-transformer/runs/v3/d512-n4-nodrop-rx4k-shakespeare
+  d512-n4, bpe-regex vocab 4096, corpus data/shakespeare-full.txt, engine numpy_v2 (float32)
+train 3747 quotes, val 467 quotes, 4 plays
+standardized pooled features with train-set stats (mean |mean| 0.271, mean spread 0.339), 20s
+to beat: val acc 0.321 (always 'hamlet'), real signal > 0.364 sustained; loss 1.364 (label frequencies only)
+batch size 8, balanced sampling, training 2 tensors (head only)
+step   250  train loss 1.253 (avg of 250)  val loss 1.290  val acc 0.428  (120s)
+step   500  train loss 1.162 (avg of 250)  val loss 1.275  val acc 0.443  (240s)
+step   750  train loss 1.156 (avg of 250)  val loss 1.253  val acc 0.430  (359s)
+step  1000  train loss 1.138 (avg of 250)  val loss 1.260  val acc 0.448  (478s)
+step  1250  train loss 1.149 (avg of 250)  val loss 1.292  val acc 0.430  (596s)
+step  1500  train loss 1.084 (avg of 250)  val loss 1.279  val acc 0.435  (715s)
+step  1750  train loss 1.105 (avg of 250)  val loss 1.250  val acc 0.463  (833s)
+step  2000  train loss 1.014 (avg of 250)  val loss 1.265  val acc 0.460  (951s)
+step  2250  train loss 1.050 (avg of 250)  val loss 1.283  val acc 0.467  (1069s)
+step  2500  train loss 1.075 (avg of 250)  val loss 1.256  val acc 0.458  (1187s)
+
+final: val acc 0.458 vs baseline 0.321, val loss 1.256 vs 1.364
+true \ pred     hamlet    macbeth  midsummer      romeo
+     hamlet         69         32         22         27
+    macbeth         29         39         19         11
+  midsummer         19          9         39         21
+      romeo         20         17         27         67
+      total        137         97        107        126
+recall per play: hamlet 0.46  macbeth 0.40  midsummer 0.44  romeo 0.51   balanced accuracy 0.453 (chance 0.25)
+saved weights to runs/classifier-v3-d512-n4-nodrop-rx4k-shakespeare.json and settings to runs/classifier-v3-d512-n4-nodrop-rx4k-shakespeare.meta.json
+
+1196s total

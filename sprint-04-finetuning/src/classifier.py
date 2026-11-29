@@ -21,13 +21,14 @@ How it works:
 - The transformer is loaded with its Sprint 3 weights (d256/n2 BPE).
   It is NOT re-initialized. That is the "pre-trained" part.
 - A new classification head is added on top: one Linear layer,
-  d_model -> n_plays. It maps the final position's hidden state to
-  one logit per play. The head starts random — it is the only part
-  that has never seen data.
+  d_model -> n_plays. It maps one pooled hidden vector (the average
+  over the quote's tokens, see below) to one logit per play. The head
+  starts random — it is the only part that has never seen data.
 - The quote is run through the transformer exactly as in Sprint 3
-  (embeddings, blocks, final LayerNorm). The lm_head is NOT used —
-  instead, the final position's hidden state (the last token's vector,
-  after ln_f) goes through the classification head.
+  (embeddings, blocks, final LayerNorm). The LM head is NOT used —
+  instead, the hidden states of all positions (after ln_f) are
+  averaged into one vector (mean pooling), and that vector goes
+  through the classification head.
 - The loss is cross-entropy over the play labels: softmax the logits,
   take the negative log probability of the true play. Same math as the
   next-token loss in Sprint 3, but over 4 classes instead of a 512-token
@@ -40,7 +41,7 @@ How it works:
 
 The exercises in this file (all marked TODO):
 1. __init__: create the classification head.
-2. logits: forward pass — transformer, last position, head.
+2. logits: forward pass — transformer, mean over positions, head.
 3. loss: cross-entropy over the play labels.
 4. predict: argmax of the logits (inference, no gradients).
 5. accuracy: fraction of examples predicted correctly.
@@ -55,9 +56,7 @@ import sys
 # folder's src/ (which holds only this file). This import must happen
 # before anything imports this folder's `src` as a package.
 _SPRINT3_ROOT = os.path.join(
-    os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "sprint-03-transformer",
 )
 if _SPRINT3_ROOT not in sys.path:
@@ -80,14 +79,61 @@ class Classifier(Module):
     n_plays: number of classes (4 for this sprint).
     """
 
-    def __init__(self, model, n_plays):
-        # TODO (exercise 1): store the model, and create the
-        # classification head: a Linear layer from the model's hidden
-        # size (model.d_model) to n_plays. It maps one hidden vector
-        # to one logit per play. The head starts random (Linear's
-        # default init) — it has never seen data, and training is
-        # what teaches it.
-        raise NotImplementedError
+    def __init__(self, model: Transformer, n_plays, head_scale=0.01):
+        """head_scale: multiplies the head's starting weights; the bias
+        starts at 0. Linear's own init is uniform(-1, 1), which makes the
+        starting logits large (around ±9 at d_model 256): the head starts
+        confidently wrong and spends its first steps unlearning random
+        opinions. At 0.01 every play starts near 1/n_plays ("no
+        opinion"), which is what PyTorch's default Linear init gives
+        GPT-2's head in Raschka ch. 6. Pass 1.0 for the old init.
+        """
+        self.model = model
+        self.n_plays = n_plays
+        self.head = Linear(n_in=model.d_model, n_out=n_plays)
+        self.head.weight.data = self.head.weight.data * head_scale
+        self.head.bias.data = np.zeros_like(self.head.bias.data)
+        # Feature standardization, set by fit_scaler(). Until then it is
+        # the identity (mean 0, std 1), so the tests and an unfitted
+        # classifier behave exactly as before.
+        self.feat_mean = np.zeros((1, model.d_model))
+        self.feat_std = np.ones((1, model.d_model))
+
+    def features(self, idx, training=True):
+        """The pooled hidden state of one quote: a (1, d_model) Tensor,
+        before standardization. Transformer -> ln_f -> mean over positions.
+        """
+        idx = np.asarray(idx, dtype=np.int64)
+        T = idx.shape[-1]
+        x = self.model.tok_emb(idx) + self.model.pos_emb(list(range(T)))
+        for block in self.model.blocks:
+            x = block(x, training=training)
+        x = self.model.ln_f(x)
+        return Tensor.mean(x, axis=0, keepdims=True)
+
+    def fit_scaler(self, rows):
+        """Standardize the head's input: store the mean and spread of the
+        pooled features over the TRAINING quotes (never val or test).
+
+        rows: list of (idx, label). Call once, after loading the
+        pretrained weights and before training.
+
+        Why: every quote's pooled vector shares a large common part, and
+        quotes differ from each other only by small amounts (a spread of
+        ~0.1 per dimension on the Sprint 3 d256 model). The head has to
+        read those small differences. The shared part, times random head
+        weights, gives each play a fixed offset that is the same for
+        every quote (with seed 1 midsummer's is low, so it was never
+        predicted). Subtracting the mean removes the shared part;
+        dividing by the spread puts the differences on a unit scale.
+        sklearn's StandardScaler before a linear probe does the same.
+
+        Only valid with a FROZEN transformer: if the transformer trains,
+        its features move and these numbers go stale.
+        """
+        X = np.concatenate([self.features(idx, training=False).data for idx, _ in rows])
+        self.feat_mean = X.mean(axis=0, keepdims=True)
+        self.feat_std = X.std(axis=0, keepdims=True) + 1e-6
 
     def logits(self, idx, training=True):
         """Run the quote through the transformer and the head.
@@ -95,19 +141,39 @@ class Classifier(Module):
         idx: list of token ids (the BPE-encoded quote).
         Returns a Tensor of shape (n_plays,) — one logit per play.
 
-        The forward pass is the transformer's, minus the lm_head:
+        The forward pass is the transformer's, minus the head:
         token + positional embeddings, then each block, then the final
-        LayerNorm. Take the LAST position's hidden state (the vector
-        for the final token, after ln_f) and feed it through the head.
-        Why the last position: attention is causal, so the last
-        position is the only one that has seen the whole quote.
+        LayerNorm. Then MEAN-POOL: average the (T, d_model) hidden
+        states over the T positions into one (1, d_model) row, and feed
+        that row through the head.
+
+        Why the mean and not the last position: in a big model the last
+        position has absorbed the whole quote through causal attention,
+        so its vector alone is enough (GPT-2 in Raschka ch. 6). This
+        model has 2 layers and 256 dims, and most quotes end in ".",
+        "?" or ",", so the last position's vector mostly says "what
+        comes after punctuation" and looks the same for every play.
+        Measured on frozen Sprint 3 features (logistic regression, val):
+        last token 0.340, mean of tokens 0.415, always-hamlet 0.321.
+        The play signal is spread across the words; averaging keeps
+        every word's vote.
+
+        Between pooling and the head, the features are standardized
+        with the training-set statistics from fit_scaler() (the identity
+        if it was never called).
+
         training is passed through to the blocks (dropout on/off).
         """
-        # TODO (exercise 2): replicate the transformer's forward pass
-        # up to ln_f (see Transformer.__call__ in
-        # sprint-03-transformer/src/numpy/transformer.py — same steps,
-        # but stop before lm_head), take the last row, apply the head.
-        raise NotImplementedError
+        # Mean pooling (your exercise 2) now lives in features(), so
+        # fit_scaler() can reuse it. It keeps the (1, d_model) shape: the
+        # engine's matmul is 2-D only.
+        x = self.features(idx, training=training)
+        # feat_mean / feat_std are plain arrays, not Tensors: they are
+        # constants, so the gradient passes straight through to the head
+        # (and to the transformer, if it trains).
+        x = (x - self.feat_mean) / self.feat_std
+        logits = self.head(x)
+        return logits[-1]
 
     def loss(self, idx, label):
         """Cross-entropy over the play labels. Returns a scalar Tensor.
@@ -122,20 +188,18 @@ class Classifier(Module):
         (-log 0.01 = 4.6). Same math as the next-token loss — the only
         difference is what the classes are (plays, not tokens).
         """
-        # TODO (exercise 3): logits = self.logits(idx), then
-        # probs = softmax(logits), then -probs[label].log(). The
-        # result must be a scalar Tensor so loss.backward() works.
-        raise NotImplementedError
+        logits = self.logits(idx)
+        probs = softmax(logits)
+        return -probs[label].log()
 
     def predict(self, idx):
         """The model's single best guess: the play index with the
         highest logit. Returns a plain int. No gradients — this is
         inference, not training, so run it with training=False.
         """
-        # TODO (exercise 4): logits = self.logits(idx, training=False),
-        # return int(np.argmax(logits.data)). np.argmax reads the
-        # numbers out of the Tensor; .data is the plain array.
-        raise NotImplementedError
+
+        logits = self.logits(idx, training=False)
+        return int(np.argmax(logits.data))
 
     def accuracy(self, examples):
         """Fraction of examples predicted correctly. Returns a float.
@@ -146,12 +210,16 @@ class Classifier(Module):
         1.0 is perfect. This is the number that matters for the
         Sprint 4 comparison, not the loss.
         """
-        # TODO (exercise 5): loop over examples, count
-        # self.predict(idx) == label, return correct / len(examples).
-        # Guard the empty case (return 0.0 if there are no examples).
-        raise NotImplementedError
+        if not examples:
+            return 0.0
 
-    def parameters(self):
+        correct = 0
+        for example in examples:
+            if self.predict(example[0]) == example[1]:
+                correct += 1
+        return correct / len(examples)
+
+    def parameters(self, freeze_transformer: bool = False):
         """All trainable parameters: the transformer's plus the head's.
 
         The training loop (benchmarks/finetune.py) calls this to get
@@ -159,7 +227,8 @@ class Classifier(Module):
         The head's parameters must be included, or the head never
         learns — the most common bug in this file.
         """
-        # TODO (exercise 6): return the model's parameters plus the
-        # head's. model.parameters() gives the transformer's list;
-        # self.head.parameters() gives the head's.
-        raise NotImplementedError
+        return (
+            self.head.parameters()
+            if freeze_transformer
+            else self.head.parameters() + self.model.parameters()
+        )

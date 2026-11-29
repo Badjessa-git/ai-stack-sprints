@@ -52,17 +52,16 @@ import argparse
 import json
 import os
 
-# TODO: install torch, transformers, datasets (see the module docstring),
-# then uncomment the imports below. They are commented out so this file
-# can be read and structure-checked without the libraries installed.
-# import torch
-# from datasets import Dataset
-# from transformers import (
-#     AutoModelForSequenceClassification,
-#     AutoTokenizer,
-#     Trainer,
-#     TrainingArguments,
-# )
+
+import torch
+from datasets import Dataset
+from transformers import (
+    AutoModelForSequenceClassification,
+    AutoTokenizer,
+    DataCollatorWithPadding,
+    Trainer,
+    TrainingArguments,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
@@ -105,69 +104,73 @@ def main():
     )
     args = parser.parse_args()
 
-    # TODO (step 1): load the tokenizer and the model.
-    #   tokenizer = AutoTokenizer.from_pretrained(args.model)
-    #   tokenizer.pad_token = tokenizer.eos_token  # GPT-2 has no pad token
-    #   model = AutoModelForSequenceClassification.from_pretrained(
-    #       args.model, num_labels=N_PLAYS
-    #   )
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer.pad_token = tokenizer.eos_token  # GPT-2 has no pad token
+    model = AutoModelForSequenceClassification.from_pretrained(
+        args.model, num_labels=N_PLAYS
+    )
+    # The tokenizer knows the pad token, but the model needs it too:
+    # GPT-2's classification head reads the LAST non-pad token of each
+    # quote, and finds it by looking for pad_token_id. Without this it
+    # refuses batches larger than 1.
+    model.config.pad_token_id = tokenizer.pad_token_id
     # AutoModelForSequenceClassification adds a classification head on
     # top of GPT-2 (a Linear layer, d_model -> num_labels) — the same
     # head you build by hand in Track 1, but here it comes with the
     # library. num_labels=4 tells it how many plays there are.
 
-    # TODO (step 2): load and tokenize the dataset.
-    #   train_rows = load_quotes("train")
-    #   val_rows = load_quotes("val")
-    #   test_rows = load_quotes("test")
-    #   train_ds = Dataset.from_list(train_rows)
-    #   val_ds = Dataset.from_list(val_rows)
-    #   def tokenize(batch):
-    #       return tokenizer(batch["text"], truncation=True, max_length=128)
-    #   train_ds = train_ds.map(tokenize, batched=True)
-    #   val_ds = val_ds.map(tokenize, batched=True)
+    train_rows = load_quotes("train")
+    val_rows = load_quotes("val")
+    test_rows = load_quotes("test")
+    train_ds = Dataset.from_list(train_rows)
+    val_ds = Dataset.from_list(val_rows)
+
+    def tokenize(batch):
+        return tokenizer(batch["text"], truncation=True, max_length=128)
+
+    train_ds = train_ds.map(tokenize, batched=True)
+    val_ds = val_ds.map(tokenize, batched=True)
     # Truncation at 128 tokens is plenty — the quotes are 1-3 lines.
 
-    # TODO (step 3): define the training arguments and the Trainer.
-    #   training_args = TrainingArguments(
-    #       output_dir=args.output,
-    #       num_train_epochs=args.epochs,
-    #       learning_rate=args.lr,
-    #       per_device_train_batch_size=args.batch_size,
-    #       eval_strategy="epoch",
-    #       save_strategy="no",
-    #   )
-    #   def compute_metrics(eval_pred):
-    #       logits, labels = eval_pred
-    #       preds = logits.argmax(axis=1)
-    #       accuracy = (preds == labels).mean()
-    #       return {"accuracy": accuracy}
-    #   trainer = Trainer(
-    #       model=model,
-    #       args=training_args,
-    #       train_dataset=train_ds,
-    #       eval_dataset=val_ds,
-    #       compute_metrics=compute_metrics,
-    #   )
+    training_args = TrainingArguments(
+        output_dir=args.output,
+        num_train_epochs=args.epochs,
+        learning_rate=args.lr,
+        per_device_train_batch_size=args.batch_size,
+        eval_strategy="epoch",
+        save_strategy="no",
+    )
+
+    def compute_metrics(eval_pred):
+        logits, labels = eval_pred
+        preds = logits.argmax(axis=1)
+        accuracy = (preds == labels).mean()
+        return {"accuracy": accuracy}
+
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        train_dataset=train_ds,
+        eval_dataset=val_ds,
+        compute_metrics=compute_metrics,
+        # Quotes have different token counts; this pads each batch to
+        # its longest quote so they stack into one tensor. Without it,
+        # the default collator fails ("expected sequence of length 35").
+        data_collator=DataCollatorWithPadding(tokenizer),
+    )
     # The Trainer is the library's training loop — it does the
     # predict -> loss -> backward -> update cycle for you, plus
     # evaluation each epoch. The compute_metrics function is where
     # accuracy is measured (same definition as Track 1: argmax == label).
 
-    # TODO (step 4): train, evaluate on the test set, and save.
-    #   trainer.train()
-    #   test_ds = Dataset.from_list(test_rows).map(tokenize, batched=True)
-    #   result = trainer.evaluate(test_ds)
-    #   print(f"test accuracy: {result['eval_accuracy']:.3f}")
-    #   trainer.save_model(args.output)
-    #   tokenizer.save_pretrained(args.output)
+    trainer.train()
+    test_ds = Dataset.from_list(test_rows).map(tokenize, batched=True)
+    result = trainer.evaluate(test_ds)
+    print(f"test accuracy: {result['eval_accuracy']:.3f}")
+    trainer.save_model(args.output)
+    tokenizer.save_pretrained(args.output)
     # The test accuracy is the number to compare against Track 1's
     # accuracy on the same test split. Chance is 0.25 (4 plays).
-
-    raise NotImplementedError(
-        "Track 2 skeleton: install torch, transformers, datasets, "
-        "then fill in steps 1-4 above (uncomment the code blocks)."
-    )
 
 
 if __name__ == "__main__":

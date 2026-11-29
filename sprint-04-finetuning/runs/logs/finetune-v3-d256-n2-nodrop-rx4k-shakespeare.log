@@ -1,0 +1,28 @@
+loaded /Users/badjessab/projects/ai_stack/ai-stack-sprints/sprint-03-transformer/runs/v3/d256-n2-nodrop-rx4k-shakespeare
+  d256-n2, bpe-regex vocab 4096, corpus data/shakespeare-full.txt, engine numpy_v2 (float32)
+train 3747 quotes, val 467 quotes, 4 plays
+standardized pooled features with train-set stats (mean |mean| 0.434, mean spread 0.391), 7s
+to beat: val acc 0.321 (always 'hamlet'), real signal > 0.364 sustained; loss 1.364 (label frequencies only)
+batch size 8, balanced sampling, training 2 tensors (head only)
+step   250  train loss 1.315 (avg of 250)  val loss 1.323  val acc 0.375  (20s)
+step   500  train loss 1.258 (avg of 250)  val loss 1.326  val acc 0.377  (39s)
+step   750  train loss 1.252 (avg of 250)  val loss 1.312  val acc 0.394  (59s)
+step  1000  train loss 1.255 (avg of 250)  val loss 1.321  val acc 0.388  (79s)
+step  1250  train loss 1.233 (avg of 250)  val loss 1.339  val acc 0.381  (98s)
+step  1500  train loss 1.210 (avg of 250)  val loss 1.343  val acc 0.364  (118s)
+step  1750  train loss 1.207 (avg of 250)  val loss 1.319  val acc 0.373  (137s)
+step  2000  train loss 1.173 (avg of 250)  val loss 1.303  val acc 0.396  (157s)
+step  2250  train loss 1.193 (avg of 250)  val loss 1.302  val acc 0.411  (176s)
+step  2500  train loss 1.169 (avg of 250)  val loss 1.298  val acc 0.403  (196s)
+
+final: val acc 0.403 vs baseline 0.321, val loss 1.298 vs 1.364
+true \ pred     hamlet    macbeth  midsummer      romeo
+     hamlet         53         32         30         35
+    macbeth         23         41         20         14
+  midsummer         23         11         32         22
+      romeo         23         13         33         62
+      total        122         97        115        133
+recall per play: hamlet 0.35  macbeth 0.42  midsummer 0.36  romeo 0.47   balanced accuracy 0.402 (chance 0.25)
+saved weights to runs/classifier-v3-d256-n2-nodrop-rx4k-shakespeare.json and settings to runs/classifier-v3-d256-n2-nodrop-rx4k-shakespeare.meta.json
+
+198s total

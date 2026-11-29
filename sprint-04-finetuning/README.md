@@ -108,8 +108,8 @@ Scaffolded (given, do not rewrite):
 
 You implement (the exercises):
 1. `Classifier.__init__` — create the head.
-2. `Classifier.logits` — the forward pass (transformer, last
-   position, head).
+2. `Classifier.logits` — the forward pass (transformer, mean over
+   positions, head).
 3. `Classifier.loss` — cross-entropy over the labels.
 4. `Classifier.predict` — argmax.
 5. `Classifier.accuracy` — fraction correct.
@@ -141,16 +141,19 @@ in as dialogue).
 | test  | 471  | 150    | 99      | 89        | 133   |
 
 The split is stratified (80/10/10 within each play), so every split
-has the same proportions. The classes are mildly imbalanced (Hamlet
-has the most dialogue, Midsummer the least) — chance is still 0.25,
-and the imbalance is small enough not to distort accuracy. Labels:
+has the same proportions. The classes are imbalanced (Hamlet has the
+most dialogue, Midsummer the least), so the baseline to beat is not
+0.25: always answering "hamlet" scores 150/467 = 0.321 on val. A run
+stuck near 0.30–0.32 has learned the label frequencies, not the text
+(its loss also settles near 1.36, the entropy of those frequencies,
+instead of -log(0.25) = 1.39). Labels:
 hamlet 0, macbeth 1, midsummer 2, romeo 3 (see `data/labels.json`).
 
 ## The operations, defined
 
 **Classification head.** A Linear layer that maps one hidden vector
 to one number per class. Here it is Linear(d_model, n_plays): it takes
-the final position's hidden state (a vector of d_model numbers) and
+the pooled hidden state (a vector of d_model numbers) and
 produces n_plays numbers, called logits — one per play. A high logit
 for a play means "this quote looks like that play." The head starts
 random; training is what teaches it. It is the only part of the model
@@ -222,17 +225,35 @@ The forward pass (what `logits` does):
 1. Embed the quote's tokens (token + positional embeddings).
 2. Run each transformer block.
 3. Apply the final LayerNorm.
-4. Take the LAST position's hidden state. Why the last: attention is
-   causal, so the last position is the only one that has seen the
-   whole quote. Earlier positions have only seen a prefix.
+4. Mean-pool: average the hidden states over all positions, giving
+   one (1, d_model) row for the whole quote.
 5. Feed it through the head. The result is (n_plays,) logits.
 
-Shape note: the NumPy engine's matmul is 2-D only. Keep the last
-position as a (1, d_model) row (`x[-1:]`) and index `[0]` after the
-head, rather than squeezing to a (d_model,) vector first — a 1-D
+**Pooling: why the mean, not the last position.** The original plan
+was the last position: attention is causal, so it is the only one
+that has seen the whole quote. That works for GPT-2 (Raschka ch. 6
+uses it). It does not work for this model. A logistic regression on
+the frozen Sprint 3 features scores, on val:
+
+| Features | Val accuracy |
+|---|---|
+| Always "hamlet" | 0.321 |
+| Last position | 0.340 |
+| Mean over positions | **0.415** |
+| Bag of tokens, no transformer | 0.482 |
+
+With 2 layers and 256 dims, the last position mostly encodes what
+comes after its own token (usually ".", "?" or ","), which is the same
+for every play. Averaging gives every word a vote. Comparing the two
+pooling choices, and seeing whether GPT-2 needs the mean, is part of
+the findings.
+
+Shape note: the NumPy engine's matmul is 2-D only. Pool with
+`keepdims` so the result is a (1, d_model) row, and index `[0]` after
+the head, rather than producing a (d_model,) vector first — a 1-D
 input breaks the matmul backward. This is the one sharp edge in the
-file, and the tests catch it (the loss-decreases test fails with a
-matmul shape error if you use `x[-1]`).
+file, and the tests catch it (the loss tests fail with a matmul shape
+error on a 1-D input).
 
 ## The comparison (what to record)
 

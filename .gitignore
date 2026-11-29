@@ -14,3 +14,10 @@ sprint-03-transformer/data/wiki103-*.txt
 # share; logs, configs, merges and reports are committed instead.
 sprint-03-transformer/runs/**/weights*.npz
 sprint-03-transformer/runs/legacy/weights-*.json
+
+# Sprint 4 fine-tuned classifiers (38 MB each); the .meta.json next to each is small and kept
+sprint-04-finetuning/runs/*.json
+!sprint-04-finetuning/runs/*.meta.json
+
+# Track 2 output (~500 MB); rebuild with benchmarks/finetune_gpt2.py
+sprint-04-finetuning/gpt2-play-classifier/
