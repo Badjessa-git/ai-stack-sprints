@@ -64,7 +64,11 @@ def layer_norm(x, w, b, eps=1e-5):
     """Normalize each row of x to mean 0, variance 1 over the last axis, then
     scale by w and shift by b. Variance is the plain mean of squared
     deviations (np.var's default), and eps goes inside the square root."""
-    raise NotImplementedError("layer_norm (TestOps)")
+    mean = x.mean(axis=-1, keepdims=True)
+    var = ((x - mean) ** 2).mean(axis=-1, keepdims=True)
+    std = (var + eps) ** 0.5
+    out = (x - mean) / std
+    return out * w + b
 
 
 def gelu(x):
@@ -72,12 +76,15 @@ def gelu(x):
         0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x**3)))
     Compute the constant with math, not np (see attention's note on
     float64 scalars): float32 in, float32 out."""
-    raise NotImplementedError("gelu (TestOps)")
+    return 0.5 * x * (1 + np.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
 
 
 def softmax(x, axis=-1):
     """Stable softmax: subtract the max along `axis` before exp."""
-    raise NotImplementedError("softmax (TestOps)")
+    m = x.max(axis=axis, keepdims=True)
+    e = np.exp(x - m)
+    s = e.sum(axis=axis, keepdims=True)
+    return e / s
 
 
 def attention(x, w_qkv, b_qkv, w_out, b_out, n_head):
@@ -102,12 +109,30 @@ def attention(x, w_qkv, b_qkv, w_out, b_out, n_head):
 
     Sprint 3 did this with one module per head. Here all heads are one
     reshape: same math, one matrix multiply instead of H."""
-    raise NotImplementedError("attention (TestAttention)")
+    qkv = x @ w_qkv + b_qkv
+    T = x.shape[0]
+    C = qkv.shape[-1] // 3  # from qkv's width, as the docstring says
+    D = C // n_head
+    q = qkv[:, :C]
+    k = qkv[:, C : 2 * C]
+    v = qkv[:, 2 * C :]
+
+    q = q.reshape(T, n_head, D).transpose(1, 0, 2)  # (T, C) → (T, H, D) → (H, T, D)
+    k = k.reshape(T, n_head, D).transpose(1, 0, 2)
+    v = v.reshape(T, n_head, D).transpose(1, 0, 2)
+
+    scores = q @ k.transpose(0, 2, 1) / math.sqrt(D)
+    mask = np.triu(np.full((T, T), -1e9, dtype=bool), k=1)
+    scores = np.where(mask, -np.inf, scores)
+    weights = softmax(scores, axis=-1)
+    out = weights @ v  # (H, T, T) @ (H, T, D) -> (H, T, D)
+    out = out.transpose(1, 0, 2).reshape(T, C)  # (H, T, D) -> (T, H, D) -> (T, C)
+    return out @ w_out + b_out  # (T, C) @ (C, C) -> (T, C)
 
 
 def mlp(x, w_fc, b_fc, w_proj, b_proj):
     """Feed-forward: (T, C) -> (T, 4C) -> gelu -> (T, C)."""
-    raise NotImplementedError("mlp (TestBlock)")
+    return gelu(x @ w_fc + b_fc) @ w_proj + b_proj
 
 
 def block(x, p, i, n_head, eps=1e-5):
@@ -116,7 +141,31 @@ def block(x, p, i, n_head, eps=1e-5):
         x = x + mlp(layer_norm(x, ln_2))
     p is the params dict: block i's weights are p[f"h.{i}.ln_1.weight"],
     p[f"h.{i}.attn.c_attn.weight"], ... (see expected_shapes)."""
-    raise NotImplementedError("block (TestBlock)")
+    h = f"h.{i}."  # prefix for block i, e.g. "h.0." ... "h.11."
+
+    # Attention half: norm -> attention -> add back to x (residual).
+    a = layer_norm(x, p[h + "ln_1.weight"], p[h + "ln_1.bias"], eps)
+    a = attention(
+        a,
+        p[h + "attn.c_attn.weight"],
+        p[h + "attn.c_attn.bias"],  # w_qkv, b_qkv
+        p[h + "attn.c_proj.weight"],
+        p[h + "attn.c_proj.bias"],  # w_out, b_out
+        n_head,
+    )
+    x = x + a
+
+    # MLP half: norm -> mlp -> add back to x (residual).
+    m = layer_norm(x, p[h + "ln_2.weight"], p[h + "ln_2.bias"], eps)
+    m = mlp(
+        m,
+        p[h + "mlp.c_fc.weight"],
+        p[h + "mlp.c_fc.bias"],  # w_fc, b_fc
+        p[h + "mlp.c_proj.weight"],
+        p[h + "mlp.c_proj.bias"],  # w_proj, b_proj
+    )
+    x = x + m
+    return x
 
 
 # ---- weights --------------------------------------------------------------
@@ -125,18 +174,30 @@ def block(x, p, i, n_head, eps=1e-5):
 def expected_shapes(cfg):
     """Every parameter GPT-2 needs, by name, with its shape."""
     C, V = cfg.n_embd, cfg.vocab_size
-    shapes = {"wte.weight": (V, C), "wpe.weight": (cfg.n_ctx, C),
-              "ln_f.weight": (C,), "ln_f.bias": (C,)}
+    shapes = {
+        "wte.weight": (V, C),
+        "wpe.weight": (cfg.n_ctx, C),
+        "ln_f.weight": (C,),
+        "ln_f.bias": (C,),
+    }
     for i in range(cfg.n_layer):
         h = f"h.{i}."
-        shapes.update({
-            h + "ln_1.weight": (C,), h + "ln_1.bias": (C,),
-            h + "attn.c_attn.weight": (C, 3 * C), h + "attn.c_attn.bias": (3 * C,),
-            h + "attn.c_proj.weight": (C, C), h + "attn.c_proj.bias": (C,),
-            h + "ln_2.weight": (C,), h + "ln_2.bias": (C,),
-            h + "mlp.c_fc.weight": (C, 4 * C), h + "mlp.c_fc.bias": (4 * C,),
-            h + "mlp.c_proj.weight": (4 * C, C), h + "mlp.c_proj.bias": (C,),
-        })
+        shapes.update(
+            {
+                h + "ln_1.weight": (C,),
+                h + "ln_1.bias": (C,),
+                h + "attn.c_attn.weight": (C, 3 * C),
+                h + "attn.c_attn.bias": (3 * C,),
+                h + "attn.c_proj.weight": (C, C),
+                h + "attn.c_proj.bias": (C,),
+                h + "ln_2.weight": (C,),
+                h + "ln_2.bias": (C,),
+                h + "mlp.c_fc.weight": (C, 4 * C),
+                h + "mlp.c_fc.bias": (4 * C,),
+                h + "mlp.c_proj.weight": (4 * C, C),
+                h + "mlp.c_proj.bias": (C,),
+            }
+        )
     return shapes
 
 
@@ -155,7 +216,42 @@ def map_hf_names(tensors, cfg):
     naming it; a wrong shape raises ValueError naming the tensor and both
     shapes; an extra, unknown name raises ValueError too. Loading a
     checkpoint silently wrong is the worst possible failure, so be strict."""
-    raise NotImplementedError("map_hf_names (TestLoading)")
+
+    # --- Step 1: clean up the names, drop what isn't a weight ---------------
+    params = {}
+    for name, arr in tensors.items():
+        # Some exports call it "transformer.h.0.ln_1.weight"; we want "h.0.ln_1.weight".
+        if name.startswith("transformer."):
+            name = name[len("transformer.") :]
+
+        # The stored causal mask (and its fill value) are buffers, not weights.
+        # attention() builds its own mask, so throw these away.
+        if name.endswith((".attn.bias", ".attn.masked_bias")):
+            continue
+
+        # The output head is the same matrix as wte (tied); forward() reuses wte.
+        if name == "lm_head.weight":
+            continue
+
+        params[name] = arr
+
+    # --- Step 2: be strict. Every expected tensor, right shape, nothing extra --
+    expected = expected_shapes(cfg)  # {name: shape} for GPT-2
+
+    for name, shape in expected.items():
+        if name not in params:  # missing -> KeyError naming it
+            raise KeyError(f"checkpoint is missing {name}")
+        if tuple(params[name].shape) != tuple(shape):  # wrong shape -> ValueError
+            raise ValueError(
+                f"{name}: checkpoint has shape {params[name].shape}, expected {shape}"
+            )
+
+    unknown = set(params) - set(expected)  # names we don't know what to do with
+    if unknown:
+        raise ValueError(f"unknown tensors in checkpoint: {sorted(unknown)}")
+
+    # --- Step 3: hand back float32 arrays -------------------------------------
+    return {name: np.asarray(arr, dtype=np.float32) for name, arr in params.items()}
 
 
 def random_params(cfg, seed=0, scale=0.02):
@@ -193,13 +289,34 @@ class GPT2:
         x = wte[ids] + wpe[0..T-1]; every block in order; final layer_norm
         (ln_f); logits = x @ wteᵀ (the tied head: the same matrix that turned
         ids into vectors turns vectors back into a score per token)."""
-        raise NotImplementedError("forward (TestModel)")
+        ids = np.asarray(ids)  # list -> array, so it can index wte
+        T = len(ids)  # number of tokens
+        assert (
+            T <= self.cfg.n_ctx
+        ), f"{T} tokens is longer than the context ({self.cfg.n_ctx})"
+        p = self.p  # the params dict from map_hf_names
+
+        # 1. Embeddings: what each token is + where it is.
+        #    wte[ids] picks one row per token -> (T, C)
+        #    wpe[:T]  picks the rows for positions 0..T-1 -> (T, C)
+        x = p["wte.weight"][ids] + p["wpe.weight"][:T]
+
+        # 2. The 12 transformer blocks, in order. Each one is (T, C) -> (T, C).
+        for i in range(self.cfg.n_layer):
+            x = block(x, p, i, self.cfg.n_head, self.cfg.eps)
+
+        # 3. Final layer norm.
+        x = layer_norm(x, p["ln_f.weight"], p["ln_f.bias"], self.cfg.eps)
+
+        # 4. Tied head: the token embedding, used backwards.
+        #    (T, C) @ (C, V) -> (T, V): one score per vocab token, per position.
+        return x @ p["wte.weight"].T
 
     def generate_greedy(self, ids, n_new):
         """Scaffold: the slow way, a full forward pass per new token.
         Sprint 5 replaces this with a KV cache."""
         ids = list(ids)
         for _ in range(n_new):
-            window = ids[-self.cfg.n_ctx:]
+            window = ids[-self.cfg.n_ctx :]
             ids.append(int(np.argmax(self.forward(window)[-1])))
         return ids

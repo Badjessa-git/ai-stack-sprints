@@ -5,6 +5,8 @@
     "python.REPL.enableREPLSmartSend": false,
     "python.analysis.extraPaths": [
         "./sprint-03-transformer/src",
-        "./sprint-01-bpe-tokenizer/src"
+        "./sprint-01-bpe-tokenizer/src",
+        "./sprint-03-transformer",
+        "./sprint-01-bpe-tokenizer/part3"
     ]
 }

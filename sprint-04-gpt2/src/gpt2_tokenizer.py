@@ -38,7 +38,10 @@ _PART3 = os.path.join(
     "part3",
 )
 sys.path.insert(0, _PART3)
-from regex_tokenizer import SPLIT_PATTERN  # noqa: E402  (your Part 3 pattern)
+from regex_tokenizer import (
+    SPLIT_PATTERN,
+    merge_pair,
+)  # noqa: E402  (your Part 3 pattern)
 
 EOT = "<|endoftext|>"
 
@@ -53,7 +56,16 @@ def bytes_to_unicode():
     Every other byte b, in increasing order, gets chr(256 + n), where n
     counts 0, 1, 2, ... over those leftover bytes. So byte 0 -> chr(256),
     byte 32 (space) -> chr(288) = 'Ġ'."""
-    raise NotImplementedError("bytes_to_unicode (TestByteTable)")
+    bytes_map = {}
+    n = 0
+    keep_set = set(range(33, 127)) | set(range(161, 173)) | set(range(174, 256))
+    for b in range(256):
+        if b in keep_set:
+            bytes_map[b] = chr(b)
+        else:
+            bytes_map[b] = chr(256 + n)
+            n += 1
+    return bytes_map
 
 
 class GPT2Tokenizer:
@@ -89,7 +101,13 @@ class GPT2Tokenizer:
         left + right in vocab. Rank r is its line position. This table is
         what lets _encode_chunk ask "which adjacent pair was learned first?"
         without ever comparing ids."""
-        raise NotImplementedError("build_ranks (TestEncodeSynthetic)")
+        ranks = {}
+        for r, (left, right) in enumerate(merges):
+            val_left = vocab[left]
+            val_right = vocab[right]
+            val_sum = vocab[left + right]
+            ranks[(val_left, val_right)] = (r, val_sum)
+        return ranks
 
     def _encode_chunk(self, chunk):
         """One pre-split chunk (a str) -> list of token ids.
@@ -99,7 +117,30 @@ class GPT2Tokenizer:
         adjacent pair with the LOWEST RANK in self.ranks, merge every
         occurrence of it left to right into its merged id, and stop when no
         adjacent pair is in self.ranks."""
-        raise NotImplementedError("_encode_chunk (TestEncodeSynthetic)")
+        bytes = chunk.encode("utf-8")
+        token_ids = []
+        for b in bytes:
+            tc = self.byte_encoder[b]
+            token_id = self.vocab[tc]
+            token_ids.append(token_id)
+
+        while True:
+            best_rank = None
+            best_pair = None
+            new_id = None
+            pairs = list(zip(token_ids, token_ids[1:]))
+            for pair in pairs:
+                if pair in self.ranks:
+                    merge = self.ranks[pair]
+                    if best_rank is None or merge[0] < best_rank:
+                        best_pair = pair
+                        best_rank = merge[0]
+                        new_id = merge[1]
+
+            if best_rank is None:
+                return token_ids
+
+            token_ids = merge_pair(token_ids=token_ids, pair=best_pair, new_id=new_id)
 
     def encode(self, text):
         """Split with the Part 3 pattern, encode each chunk (cached)."""
@@ -115,7 +156,10 @@ class GPT2Tokenizer:
         """ids -> token strings -> table chars -> bytes -> UTF-8 text.
         A single id can be half of a multi-byte character, so decoding a
         token at a time (when streaming) needs errors="replace"."""
-        raise NotImplementedError("decode (TestEncodeSynthetic)")
+        chunks = [self.inverse[id] for id in ids]
+        token_string = "".join(chunks)
+        byte_list = [self.byte_decoder[s] for s in token_string]
+        return bytes(byte_list).decode("UTF-8", errors=errors)
 
     def token_bytes(self, i):
         """The raw bytes of one token (scaffold helper for streaming)."""

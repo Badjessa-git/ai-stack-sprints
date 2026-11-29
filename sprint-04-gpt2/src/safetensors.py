@@ -45,14 +45,19 @@ def read_header(path):
     data_start: the file offset where the data section begins (8 + N).
 
     struct.unpack("<Q", eight_bytes)[0] reads a little-endian uint64."""
-    raise NotImplementedError("read_header (TestReadHeader)")
+    with open(path, "rb") as file:
+        data_size = int.from_bytes(file.read(8), byteorder="little")
+        json_bytes = file.read(data_size)
+        header = json.loads(json_bytes)
+        header.pop("__metadata__", None)
+    return (header, data_size + 8)
 
 
 def bf16_to_f32(raw_u16):
     """bfloat16 is the top 16 bits of a float32. To widen it: take the
     uint16 values, widen them to uint32, shift left by 16, and reinterpret
     those bits as float32 (.view(np.float32), not .astype)."""
-    raise NotImplementedError("bf16_to_f32 (TestLoad.test_bf16)")
+    return (raw_u16.astype(np.uint32) << 16).view(np.float32)
 
 
 def load(path, names=None):
@@ -68,7 +73,26 @@ def load(path, names=None):
 
     BF16 entries come back as float32 via bf16_to_f32. Anything else not
     in DTYPES raises ValueError naming the dtype."""
-    raise NotImplementedError("load (TestLoad)")
+    header, data_start = read_header(path)
+    fp_read = np.memmap(path, dtype=np.uint8, mode="r")
+    weights = {}
+    for name, entry in header.items():
+        if names is not None and name not in names:
+            continue
+
+        begin, end = entry["data_offsets"]
+        dtype = entry["dtype"]
+        row = fp_read[data_start + begin : data_start + end]
+        if dtype in DTYPES:
+            data = row.view(DTYPES[dtype])
+        elif dtype == "BF16":
+            data = bf16_to_f32(row.view(np.uint16))
+        else:
+            raise ValueError(f"unsupported dtype {dtype}")
+
+        data = data.reshape(entry["shape"])
+        weights[name] = np.array(data, copy=True)
+    return weights
 
 
 # ---- scaffold: the writer (used by the tests to build small files) ------
@@ -81,7 +105,9 @@ def save(path, tensors, metadata=None, bf16=()):
     bfloat16 (truncated, like real BF16 checkpoints)."""
     header, chunks, offset = {}, [], 0
     for name in sorted(tensors):
-        arr = np.array(tensors[name], order="C")  # (ascontiguousarray turns 0-d into 1-d)
+        arr = np.array(
+            tensors[name], order="C"
+        )  # (ascontiguousarray turns 0-d into 1-d)
         if name in bf16:
             raw = (arr.astype(np.float32).view(np.uint32) >> 16).astype("<u2").tobytes()
             dtype = "BF16"
