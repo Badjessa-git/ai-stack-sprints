@@ -21,3 +21,7 @@ sprint-04-finetuning/runs/*.json
 
 # Track 2 output (~500 MB); rebuild with benchmarks/finetune_gpt2.py
 sprint-04-finetuning/gpt2-play-classifier/
+
+# Open WebUI data (chats, settings) from playground/
+playground/.open-webui/
+playground/.webui_secret_key
