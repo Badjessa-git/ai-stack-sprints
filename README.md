@@ -17,18 +17,38 @@ post outline. Each test suite was checked against a full reference
 solution, which is not in the repo. The stubs fail only with
 `NotImplementedError` until you write them.
 
+**Where things stand (2026-12-01):** Sprints 01–06 are written by hand and pass
+their tests (3.5 is optional and not started). Sprint 07 is the next code. The Posts table below
+tracks the articles.
+
+Status key: ✅ done · 🟡 in progress · ▶️ next · ⬜ not started.
+
 | # | Sprint | You build by hand | Milestone | Status |
 |---|--------|-------------------|-----------|--------|
 | 01 | [BPE tokenizer](sprint-01-bpe-tokenizer/) | Byte-level BPE; Part 2 speed pass; Part 3 regex pre-split | Lossless, 2× compression | ✅ |
 | 02 | [Autograd engine](sprint-02-autograd-engine/) | Scalar `Value` and backprop | Trains an MLP on moons | ✅ |
-| 03 | [Transformer + tiny LM](sprint-03-transformer/) | Attention, block, training loop; v2 fixes; v3 tokenizer grid | 1.44 bits/byte on WikiText-103 | 🟡 wrapping up |
+| 03 | [Transformer + tiny LM](sprint-03-transformer/) | Attention, block, training loop; v2 fixes; v3 tokenizer grid | 1.44 bits/byte on WikiText-103 (v3 grid); 1.253 on the full set | ✅ |
 | 3.5 | [Tensor autograd](sprint-03b-tensor-autograd/) *(optional)* | NumPy `Tensor` backward: broadcasting, batched matmul, fused softmax | The fast engine is yours too | ⬜ |
-| 04 | [GPT-2 in your code](sprint-04-gpt2/) | safetensors reader, GPT-2 byte table on the Part 3 tokenizer, forward-only GPT-2 | **"Albert Einstein was a great scientist"**, 1.12 bits/byte | ⬜ |
-| 05 | [KV cache + sampling](sprint-05-kv-cache/) | KV cache with an offset mask; temperature, top-k, top-p; streaming `generate` | 22× faster at 400 tokens of context | ⬜ |
-| 06 | [Inference server](sprint-06-inference-server/) | OpenAI-style `/v1/completions`, SSE streaming, UTF-8 and stop strings across tokens | **`curl` your own server running GPT-2** | ⬜ |
-| 07 | [Continuous batching + paged KV](sprint-07-batching/) | Scheduler simulator, block allocator, batched decode, preemption | 4 clients: 55 → 101 tokens/sec | ⬜ |
+| 04 | [GPT-2 in your code](sprint-04-gpt2/) | safetensors reader, GPT-2 byte table on the Part 3 tokenizer, forward-only GPT-2 | **"Albert Einstein was a great scientist"**, 1.12 bits/byte | ✅ |
+| 05 | [KV cache + sampling](sprint-05-kv-cache/) | KV cache with an offset mask; temperature, top-k, top-p; streaming `generate` | 22× faster at 400 tokens of context (measured: 25.6×, 129 tokens/sec) | ✅ |
+| 06 | [Inference server](sprint-06-inference-server/) | OpenAI-style `/v1/completions`, SSE streaming, UTF-8 and stop strings across tokens | **`curl` your own server running GPT-2** (measured: 191 tokens/sec, 1 client) | ✅ |
+| 07 | [Continuous batching + paged KV](sprint-07-batching/) | Scheduler simulator, block allocator, batched decode, preemption | 4 clients: 55 → 101 tokens/sec | ▶️ |
 | 08 | [Modern architecture](sprint-08-modern-arch/) | RMSNorm, RoPE, SwiGLU, GQA; `tokenizer.json` | **SmolLM-135M served from your code** ("...is Paris.") | ⬜ |
 | 09 | [Quantization + speed](sprint-09-quantization/) | int8 per-channel, int4 per-group, nibble packing, a decode profiler | Half the size, same text | ⬜ |
+
+### Posts
+
+Each post links to its article on [dev.to](https://dev.to/badjessab) once published, or says pending until then.
+
+| # | Sprint | Post |
+|---|--------|------|
+| 01 | BPE tokenizer | [Building a BPE Tokenizer](https://dev.to/badjessab/rebuilding-the-ai-stack-by-hand-part-1-building-a-bpe-tokenizer-48m2); Part 2: [Optimizing the Tokenizer](https://dev.to/badjessab/rebuilding-the-ai-stack-by-hand-part-2-optimizing-the-tokenizer-lim) |
+| 02 | Autograd engine | [A Scalar Autograd Engine](https://dev.to/badjessab/rebuilding-the-ai-stack-by-hand-a-scalar-autograd-engine-1b51) |
+| 03 | Transformer + tiny LM | pending |
+| 04 | GPT-2 in your code | pending |
+| 04 | Fine-tuning side quest | pending |
+| 05 | KV cache + sampling | pending |
+| 06 | Inference server | pending |
 
 Why this order: GPT-2 is the architecture Sprint 03 already built, and its
 tokenizer is the algorithm Sprint 01 Part 3 built. That makes 04 the
@@ -101,7 +121,6 @@ for s in ../sprint-03b-* ../sprint-0[4-9]-* ../sprint-1[0-2]-*; do (cd $s && mak
 
 ```
 README.md                  this file: roadmap, setup, rules
-posts/                     finished posts, indexed
 sprint-NN-<name>/
   README.md                the sprint spec (template below)
   POST.md                  the post draft
