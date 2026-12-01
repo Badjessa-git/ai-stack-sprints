@@ -17,30 +17,47 @@ Order of work (tests/test_sampling.py):
     3. generate                                          TestGenerate
 """
 
+from typing import Container, Iterator, Optional, Sequence
+
 import numpy as np
 
 from .kv_cache import KVCache, forward_cached
 
 
-def softmax(x):
+def softmax(x: np.ndarray) -> np.ndarray:  # (V,) -> (V,) probabilities summing to 1
     e = np.exp(x - np.max(x))
     return e / e.sum()
 
 
-def apply_temperature(logits, temperature):
+def apply_temperature(
+    logits: np.ndarray,  # (V,)  one row of forward_cached's output
+    temperature: float,  # > 0
+) -> np.ndarray:  # (V,) float64
     """logits / temperature, as float64. (temperature > 0; 0 is handled in
     sample() as greedy.)"""
-    raise NotImplementedError("apply_temperature (TestFilters)")
+    # np.asarray turns a list (or a float32 array) into a float64 array first
+    return np.asarray(logits, dtype=np.float64) / temperature
 
 
-def top_k_filter(logits, k):
+def top_k_filter(
+    logits: np.ndarray,  # (V,)
+    k: int,
+) -> np.ndarray:  # (V,)  same values, all but the top k set to -inf
     """Return a copy with everything except the k largest logits set to
     -inf. k >= len(logits) changes nothing. (np.argpartition finds the top k
     without a full sort.)"""
-    raise NotImplementedError("top_k_filter (TestFilters)")
+    logits = np.array(logits, dtype=np.float64)  # np.array copies: the caller's array stays as it was
+    if k >= len(logits):  # keeping k >= V tokens keeps them all
+        return logits
+    non_top_k_idx = np.argpartition(logits, -k)[:-k]
+    logits[non_top_k_idx] = -np.inf
+    return logits
 
 
-def top_p_filter(logits, p):
+def top_p_filter(
+    logits: np.ndarray,  # (V,)
+    p: float,  # 0 < p <= 1
+) -> np.ndarray:  # (V,)  same values, tokens outside the nucleus set to -inf
     """Return a copy keeping the smallest set of most-likely tokens whose
     probabilities sum to >= p; the rest become -inf. Always keep at least
     the top token.
@@ -48,21 +65,83 @@ def top_p_filter(logits, p):
     Sort probabilities high to low, take the running total (np.cumsum), and
     keep every token up to and including the first one where the total
     reaches p."""
-    raise NotImplementedError("top_p_filter (TestFilters)")
+    # No guard on p: p = 0 is allowed and keeps just the top token
+    # (step 4's shift always keeps index 0).
+
+    filtered_logits = np.array(logits, dtype=float, copy=True)
+
+    # 1. Sort indices in descending order along the last axis
+    sorted_indices = np.argsort(filtered_logits, axis=-1)[..., ::-1]
+    sorted_logits = np.take_along_axis(filtered_logits, sorted_indices, axis=-1)
+
+    # 2. Compute numerically stable softmax probabilities on sorted logits
+    shifted = sorted_logits - np.max(sorted_logits, axis=-1, keepdims=True)
+    exp_logits = np.exp(shifted)
+    sorted_probs = exp_logits / np.sum(exp_logits, axis=-1, keepdims=True)
+
+    # 3. Compute cumulative probabilities
+    cumulative_probs = np.cumsum(sorted_probs, axis=-1)
+
+    # 4. Identify tokens to remove (where cumulative probability exceeds p)
+    sorted_indices_to_remove = cumulative_probs > p
+
+    # Shift the mask right by 1 so the token that pushes the sum >= p is KEPT,
+    # and the very first (highest-probability) token is ALWAYS kept
+    sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].copy()
+    sorted_indices_to_remove[..., 0] = False
+
+    # 5. Scatter the boolean mask back to the original token order and apply -inf
+    indices_to_remove = np.zeros_like(sorted_indices_to_remove, dtype=bool)
+    np.put_along_axis(
+        indices_to_remove, sorted_indices, sorted_indices_to_remove, axis=-1
+    )
+
+    filtered_logits[indices_to_remove] = -np.inf
+    return filtered_logits
 
 
-def sample(logits, temperature=1.0, top_k=None, top_p=None, rng=None):
+def sample(
+    logits: np.ndarray,  # (V,)  ONE position's logits, e.g. forward_cached(...)[-1]
+    temperature: float = 1.0,
+    top_k: Optional[int] = None,
+    top_p: Optional[float] = None,
+    rng: Optional[np.random.Generator] = None,
+) -> int:  # one token id
     """Pick one token id from a (V,) logits vector.
 
     temperature == 0: return the argmax (greedy), ignoring k and p.
     Otherwise: temperature, then top-k (if given), then top-p (if given),
     then softmax, then rng.choice over the ids with those probabilities.
     rng is a np.random.Generator; default np.random.default_rng()."""
-    raise NotImplementedError("sample (TestSample)")
+    # Greedy: the single highest logit. Filters can't change the top token, so skip them.
+    if temperature == 0:
+        return int(np.argmax(logits))
+    if rng is None:
+        rng = np.random.default_rng()
+
+    z = apply_temperature(logits, temperature)  # (V,) float64, sharper or flatter
+    if top_k is not None:
+        z = top_k_filter(z, top_k)  # all but the top k -> -inf
+    if top_p is not None:
+        z = top_p_filter(z, top_p)  # outside the nucleus -> -inf
+
+    probs = softmax(z)  # (V,), -inf becomes probability 0, the rest sum to 1
+    # Pick one id from 0..V-1, each with its probability: an id with p = 0.3
+    # comes up about 30% of the time. Filtered ids (p = 0) never come up.
+    return int(rng.choice(len(probs), p=probs))
 
 
-def generate(model, ids, max_new, temperature=1.0, top_k=None, top_p=None,
-             seed=None, stop_ids=(), cache=None):
+def generate(
+    model: "GPT2",  # Sprint 4 model (g4.GPT2)
+    ids: Sequence[int],  # the prompt's token ids
+    max_new: int,
+    temperature: float = 1.0,
+    top_k: Optional[int] = None,
+    top_p: Optional[float] = None,
+    seed: Optional[int] = None,
+    stop_ids: Container[int] = (),  # e.g. {tok.eot_id}
+    cache: Optional[KVCache] = None,
+) -> Iterator[int]:  # yields new token ids one at a time
     """Yield new token ids one at a time (a generator, so a server can
     stream them as they're made).
 
@@ -74,4 +153,24 @@ def generate(model, ids, max_new, temperature=1.0, top_k=None, top_p=None,
     Use one rng = np.random.default_rng(seed) for the whole call, so the
     same seed gives the same text. Make a cache with KVCache.for_model if
     none is passed."""
-    raise NotImplementedError("generate (TestGenerate)")
+    rng = np.random.default_rng(seed)  # ONE rng for the whole call: same seed, same text
+    if cache is None:  # (not `cache or ...`: be explicit about None)
+        cache = KVCache.for_model(model)
+
+    # 1. Prefill: the whole prompt in one call. Fills the cache with
+    #    len(ids) positions and gives logits (len(ids), V). Only the LAST
+    #    row predicts the next token; the others predict tokens we already have.
+    logits = forward_cached(model, ids, cache)
+
+    for n in range(max_new):
+        tok = sample(logits[-1], temperature, top_k, top_p, rng)  # (V,) -> one id
+        yield tok  # hand it out now, so a server can stream it
+
+        # 3. Stop: asked-for count reached, a stop token, or no room left in
+        #    the cache to feed this token back in.
+        if n == max_new - 1 or tok in stop_ids or cache.length >= cache.max_len:
+            return
+
+        # 2. Decode: feed ONLY the token we just picked. The cache supplies
+        #    everything before it. logits is now (1, V).
+        logits = forward_cached(model, [tok], cache)
