@@ -15,7 +15,7 @@ behind one OpenAI-compatible server and points
 Two terminals, from this folder:
 
 ```bash
-make serve     # the models on http://127.0.0.1:8001/v1
+make serve     # the models on http://127.0.0.1:8002/v1
 make webui     # Open WebUI on http://localhost:8080 (first run downloads it, ~minutes)
 ```
 
@@ -30,30 +30,31 @@ Sprint 5 sampler.
 Without the UI:
 
 ```bash
-curl -s localhost:8001/v1/models
-curl -s localhost:8001/v1/chat/completions -H 'Content-Type: application/json' \
+curl -s localhost:8002/v1/models
+curl -s localhost:8002/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model": "gpt2", "messages": [{"role": "user", "content": "What is the capital of France?"}], "max_tokens": 40}'
-curl -s localhost:8001/v1/completions -H 'Content-Type: application/json' \
+curl -s localhost:8002/v1/completions -H 'Content-Type: application/json' \
   -d '{"model": "sprint3-rx4k", "prompt": "The history of the Roman Empire", "max_tokens": 40}'
 ```
 
 ## What to expect: these are base models
 
-Neither model was trained on conversations. The chat route turns the
-messages into a plain transcript and stops when the model starts writing
-the next "User:" line itself:
+Neither model was trained on conversations: they continue text. Wrapping
+messages in a "User: / Assistant:" transcript made the output worse, so the
+chat route sends **only your latest message, exactly as typed**, and the
+reply is its continuation. Earlier turns and system prompts are ignored, so
+each message is a fresh prompt.
 
-```
-<system prompt, if any>
+Write the start of the text you want, not a question:
 
-User: What is the capital of France?
-Assistant:
-```
+| Instead of | Type |
+|---|---|
+| What is the capital of France? | The capital of France is |
+| Tell me about Rome | Rome is the capital of Italy and |
+| Write a story about a dragon | Once upon a time, a dragon |
 
-So the replies are continuations, not answers. GPT-2 rambles in forum
-style; the Sprint 3 model writes Wikipedia-sounding text, and forgets
-anything older than its last 64 tokens. That gap is what instruction
-tuning closes. A model trained on a chat template (special tokens like
+The Sprint 3 model writes Wikipedia-style text and sees only its last 64
+tokens. A real chat format (a trained template with special tokens like
 `<|im_start|>`, stopping on `<|im_end|>`) is the planned Sprint 8 add-on
 with SmolLM-135M-Instruct.
 

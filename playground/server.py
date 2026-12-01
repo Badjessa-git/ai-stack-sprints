@@ -17,16 +17,12 @@ error_body, and the Handler's send_json. It adds only the routing and the
 chat wrapping.
 
 **Chat on a base model.** Neither GPT-2 nor the Sprint 3 model was trained
-on conversations, so the messages become a plain transcript:
-
-    <system message, if any>
-
-    User: What is the capital of France?
-    Assistant:
-
-and generation stops at "\\nUser:", the point where a base model starts
-writing the next turn itself. Real chat models use a trained template with
-special tokens instead (that's the Sprint 8 Instruct add-on).
+on conversations, and wrapping a message in a "User: / Assistant:"
+transcript made their output worse. So the chat route sends only the
+LATEST user message, exactly as typed, and the reply is its continuation:
+Open WebUI works as a prompt box. Earlier turns and system prompts are
+ignored. A real chat format (a trained template with special tokens) is
+the Sprint 8 Instruct add-on.
 """
 
 import argparse
@@ -53,9 +49,6 @@ chunk_body = s6.protocol.chunk_body
 error_body = s6.protocol.error_body
 sse = s6.protocol.sse
 run_completion = s6.streaming.run_completion
-
-CHAT_STOP = "\nUser:"
-
 
 # ---------- request parsing (lenient: Open WebUI sends many extras) ----------
 
@@ -109,22 +102,14 @@ def _text(content: Any) -> str:
 
 
 def chat_prompt(messages: List[Dict[str, Any]]) -> str:
-    """Messages -> a plain transcript ending in "Assistant:"."""
+    """Messages -> the latest user message, as typed (base models continue
+    text; they don't hold conversations)."""
     if not isinstance(messages, list) or not messages:
         raise BadRequest("messages must be a non-empty list")
-    system, turns = [], []
-    for m in messages:
-        if not isinstance(m, dict):
-            raise BadRequest("each message must be an object")
-        role, text = m.get("role"), _text(m.get("content")).strip()
-        if role == "system":
-            system.append(text)
-        elif role == "assistant":
-            turns.append(f"Assistant: {text}")
-        else:
-            turns.append(f"User: {text}")
-    head = "\n".join(system) + "\n\n" if system else ""
-    return head + "\n".join(turns) + "\nAssistant:"
+    users = [m for m in messages if isinstance(m, dict) and m.get("role") == "user"]
+    if not users or not _text(users[-1].get("content")):
+        raise BadRequest("no user message to continue")
+    return _text(users[-1].get("content"))
 
 
 # ---------- response shapes for /v1/chat/completions ----------
@@ -181,7 +166,7 @@ class PlaygroundHandler(Handler):
                 return
 
             if chat:
-                req = build_request(payload, chat_prompt(payload.get("messages")), 200, CHAT_STOP)
+                req = build_request(payload, chat_prompt(payload.get("messages")), 200)
             else:
                 prompt = payload.get("prompt")
                 if not isinstance(prompt, str) or not prompt:
