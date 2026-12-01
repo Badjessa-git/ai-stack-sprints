@@ -18,7 +18,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def sprint(folder):
+def sprint(folder: str):  # e.g. "sprint-04-gpt2"; returns an object whose attributes are that sprint's modules
     name = "sprint_" + folder.replace("-", "_")
     if name not in sys.modules:
         src = os.path.join(REPO, folder, "src")
@@ -36,6 +36,6 @@ def sprint(folder):
     return _Submodules()
 
 
-def gpt2_dir():
+def gpt2_dir() -> str:
     """Where Sprint 4's download put the real weights."""
     return os.path.join(REPO, "sprint-04-gpt2", "data", "gpt2")

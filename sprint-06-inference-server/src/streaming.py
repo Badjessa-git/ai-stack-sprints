@@ -19,34 +19,39 @@ Order of work: TextStream, StopBuffer, run_completion (tests/test_streaming.py)
 """
 
 import codecs
+import sys
+from typing import Iterable, Iterator, List, Optional, Tuple
+
+from .protocol import CompletionRequest
 
 
 class TextStream:
-    def __init__(self):
+    def __init__(self) -> None:
         """Hint: codecs.getincrementaldecoder("utf-8")(errors="replace")
         does exactly the holding back. Read its docs, then decide whether
         to use it or write the byte logic yourself (the leading byte tells
         you how many bytes the character has)."""
-        raise NotImplementedError("TextStream.__init__ (TestTextStream)")
+        self.cdc = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
-    def push(self, data):
+    def push(self, data: bytes) -> str:  # one token's bytes -> the text now complete
         """Add a token's bytes; return the text that is now complete
         (possibly "")."""
-        raise NotImplementedError("TextStream.push (TestTextStream)")
+        out = self.cdc.decode(data)
+        return out
 
-    def flush(self):
+    def flush(self) -> str:
         """End of stream: return whatever is left (an incomplete character
         becomes '�')."""
-        raise NotImplementedError("TextStream.flush (TestTextStream)")
+        return self.cdc.decode(b"", final=True)
 
 
 class StopBuffer:
-    def __init__(self, stops):
+    def __init__(self, stops: Iterable[str]) -> None:  # e.g. ["\n\n", "END"]
         self.stops = list(stops)
         self.held = ""
         self.stopped = False
 
-    def push(self, text):
+    def push(self, text: str) -> Tuple[str, bool]:  # -> (safe_text, stopped)
         """Add text; return (safe_text, stopped).
 
         - If held + text contains a stop string: return everything before
@@ -58,15 +63,39 @@ class StopBuffer:
 
         With stops=["END"]: push("abcE") -> ("abc", False), holding "E";
         push("N") -> ("", False), holding "EN"; push("D!") -> ("", True)."""
-        raise NotImplementedError("StopBuffer.push (TestStopBuffer)")
+        if not self.stops:
+            return (text, self.stopped)
 
-    def flush(self):
+        lowest_index = sys.maxsize
+        buf = self.held + text
+        for stop in self.stops:
+            index = buf.find(stop)
+            if index != -1 and index < lowest_index:
+                lowest_index = index
+
+        if lowest_index < sys.maxsize:
+            self.stopped = True
+            return (text[:lowest_index], self.stopped)
+
+        self.held = ""
+        for n in range(min(max(len(s) for s in self.stops) - 1, len(buf)), 0, -1):
+            if any(s.startswith(buf[-n:]) for s in self.stops):
+                self.held = buf[-n:]
+                break
+
+        return (buf[: len(buf) - len(self.held)], self.stopped)
+
+    def flush(self) -> str:
         """End of stream without a stop: release what's held."""
         out, self.held = self.held, ""
         return out
 
 
-def run_completion(engine, req, prompt_ids):
+def run_completion(
+    engine: "FakeEngine | GPT2Engine",  # src/engine.py: encode, token_bytes, generate, eot_id
+    req: CompletionRequest,
+    prompt_ids: List[int],  # engine.encode(req.prompt)
+) -> Iterator[Tuple[str, Optional[str], int]]:  # (text, finish_reason, n_tokens) pieces
     """Yield (text, finish_reason, n_tokens) pieces for one request.
 
     For each token from engine.generate(prompt_ids, req):
@@ -82,4 +111,23 @@ def run_completion(engine, req, prompt_ids):
 
     The LAST thing yielded always has a finish_reason, even if its text is
     "" (the client needs to know why it ended)."""
-    raise NotImplementedError("run_completion (TestRunCompletion)")
+    n_token = 0
+    ts = TextStream()
+    sb = StopBuffer(req.stop)
+    for token in engine.generate(prompt_ids, req):
+        n_token += 1
+        if token == engine.eot_id:
+            yield (sb.push(ts.flush())[0] + sb.flush(), "stop", n_token)
+            return
+
+        data = engine.token_bytes(token)
+        text = ts.push(data)
+        buffer, stopped = sb.push(text)
+
+        if stopped:
+            yield (buffer, "stop", n_token)
+            return
+        elif buffer:
+            yield (buffer, None, n_token)
+
+    yield (sb.push(ts.flush())[0] + sb.flush(), "length", n_token)
