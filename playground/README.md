@@ -9,6 +9,7 @@ behind one OpenAI-compatible server and points
 | `gpt2` | GPT-2 small, run by your Sprint 4 code with the Sprint 5 KV cache | 1,024 tokens |
 | `sprint3-rx4k` | Your best Sprint 3 model, `d512-n4-nodrop-rx4k-full-wiki103` (1.253 bits/byte), sampled with your Sprint 5 `sample` | 64 tokens (sliding window) |
 | `fake` | Sprint 6's fixed reply, for checking the plumbing | — |
+| `mine-124m` | Your Sprint 6.5 model, trained from scratch on FineWeb-Edu (after `make export` there) | 1,024 tokens |
 
 ## Run it
 
@@ -17,6 +18,12 @@ Two terminals, from this folder:
 ```bash
 make serve     # the models on http://127.0.0.1:8002/v1
 make webui     # Open WebUI on http://localhost:8080 (first run downloads it, ~minutes)
+```
+
+To add your Sprint 6.5 model (any time after `make export` there, even mid-training):
+
+```bash
+make serve MODELS=gpt2,mine,sprint3
 ```
 
 Open http://localhost:8080 and pick a model at the top. There's no login

@@ -32,6 +32,7 @@ Status key: ✅ done · 🟡 in progress · ▶️ next · ⬜ not started.
 | 04 | [GPT-2 in your code](sprint-04-gpt2/) | safetensors reader, GPT-2 byte table on the Part 3 tokenizer, forward-only GPT-2 | **"Albert Einstein was a great scientist"**, 1.12 bits/byte | ✅ |
 | 05 | [KV cache + sampling](sprint-05-kv-cache/) | KV cache with an offset mask; temperature, top-k, top-p; streaming `generate` | 22× faster at 400 tokens of context (measured: 25.6×, 129 tokens/sec) | ✅ |
 | 06 | [Inference server](sprint-06-inference-server/) | OpenAI-style `/v1/completions`, SSE streaming, UTF-8 and stop strings across tokens | **`curl` your own server running GPT-2** (measured: 191 tokens/sec, 1 client) | ✅ |
+| 6.5 | [Pretraining GPT-2](sprint-06b-pretraining/) *(mini-sprint)* | GPT-2 in PyTorch, gradient accumulation, LR schedule, export to Sprint 4's format | **Your own 124M model, trained from scratch on FineWeb-Edu**, raced against OpenAI's GPT-2 | ▶️ |
 | 07 | [Continuous batching + paged KV](sprint-07-batching/) | Scheduler simulator, block allocator, batched decode, preemption | 4 clients: 55 → 101 tokens/sec | ▶️ |
 | 08 | [Modern architecture](sprint-08-modern-arch/) | RMSNorm, RoPE, SwiGLU, GQA; `tokenizer.json` | **SmolLM-135M served from your code** ("...is Paris.") | ⬜ |
 | 09 | [Quantization + speed](sprint-09-quantization/) | int8 per-channel, int4 per-group, nibble packing, a decode profiler | Half the size, same text | ⬜ |

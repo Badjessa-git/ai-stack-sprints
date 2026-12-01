@@ -2,10 +2,11 @@
 PY ?= ../.venv/bin/python
 PORT ?= 8002
 WEBUI_PORT ?= 8080
+MODELS ?= gpt2,sprint3,fake
 
 # gpt2 + sprint3-rx4k + fake behind one OpenAI-compatible server
 serve:
-	$(PY) server.py --port $(PORT)
+	$(PY) server.py --port $(PORT) --models $(MODELS)
 
 # Open WebUI (Python 3.11, installed and cached by uv on first run; it's big)
 webui:

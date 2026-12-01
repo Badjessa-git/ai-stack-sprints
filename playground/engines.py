@@ -6,6 +6,8 @@ name, eot_id, encode, token_bytes, generate.
 - fake, gpt2: Sprint 6's FakeEngine and GPT2Engine, unchanged.
 - sprint3:    your best Sprint 3 model (rx4k-full, 1.253 bits/byte on
               WikiText-103), sampled with your Sprint 5 `sample`.
+- mine:       your Sprint 6.5 model (GPT-2 shape, trained from scratch),
+              from its latest export.
 """
 
 import importlib.util
@@ -95,8 +97,22 @@ def context_limit(engine) -> int:
     return getattr(cfg, "n_ctx", 0) or 0
 
 
+# Your Sprint 6.5 model, once `make export` has written its folder. It's
+# GPT-2-shaped, so Sprint 6's GPT2Engine (your Sprint 4 + 5 code) runs it.
+MINE_DIR = os.path.join(REPO, "sprint-06b-pretraining", "runs", "fineweb-124m", "export")
+
+
+def MineEngine():
+    if not os.path.exists(os.path.join(MINE_DIR, "model.safetensors")):
+        raise SystemExit(f"no export at {MINE_DIR}: run `make export` in sprint-06b-pretraining/")
+    engine = GPT2Engine(MINE_DIR)
+    engine.name = "mine-124m"
+    return engine
+
+
 ENGINES = {
     "fake": lambda: FakeEngine(delay=0.02),
     "gpt2": GPT2Engine,
     "sprint3": Sprint3Engine,
+    "mine": MineEngine,
 }
