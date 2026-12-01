@@ -33,6 +33,7 @@ Then make sim: both policies across load levels.
 
 import random
 from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 
 @dataclass
@@ -52,7 +53,7 @@ class Batch:
     prefill: list = field(default_factory=list)  # requests whose prompt runs this step
     decode: list = field(default_factory=list)  # requests generating one token this step
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.prefill) + len(self.decode)
 
 
@@ -67,24 +68,24 @@ class CostModel:
     per_decode: float = 0.0023  # each sequence in the decode batch
     per_prefill_token: float = 0.0015  # each prompt token being prefilled (~1.1-1.8 ms measured)
 
-    def __call__(self, batch):
+    def __call__(self, batch: Batch) -> float:  # seconds this step takes
         return (self.base + self.per_decode * len(batch.decode)
                 + self.per_prefill_token * sum(r.prompt_len for r in batch.prefill))
 
 
 class StaticBatcher:
-    def __init__(self, max_batch):
+    def __init__(self, max_batch: int) -> None:
         self.max_batch = max_batch
         self.waiting = []  # arrived, not started (in arrival order)
         self.running = []  # the current batch, including members already done
 
-    def add(self, req):
+    def add(self, req: Request) -> None:
         self.waiting.append(req)
 
-    def has_work(self):
+    def has_work(self) -> bool:
         return bool(self.waiting or self.running)
 
-    def schedule(self, now):
+    def schedule(self, now: float) -> Batch:
         """Return the Batch to run next.
 
         - If no batch is running: start one with up to max_batch requests
@@ -94,7 +95,7 @@ class StaticBatcher:
         (simulate() only calls this when has_work() is true.)"""
         raise NotImplementedError("StaticBatcher.schedule (TestStatic)")
 
-    def complete(self, batch, now):
+    def complete(self, batch: Batch, now: float) -> None:
         """The step finished at time `now`. Every request in the batch made
         one token: set first_token (if it's the first), add 1 to generated,
         and set finished = now when generated reaches output_len.
@@ -104,38 +105,43 @@ class StaticBatcher:
 
 
 class ContinuousBatcher:
-    def __init__(self, max_batch):
+    def __init__(self, max_batch: int) -> None:
         self.max_batch = max_batch
         self.waiting = []
         self.running = []  # only unfinished requests
 
-    def add(self, req):
+    def add(self, req: Request) -> None:
         self.waiting.append(req)
 
-    def has_work(self):
+    def has_work(self) -> bool:
         return bool(self.waiting or self.running)
 
-    def schedule(self, now):
+    def schedule(self, now: float) -> Batch:
         """Every step: everything in self.running decodes, and as many
         waiting requests as fit (len(running) + new <= max_batch) are
         admitted, in arrival order, and prefilled in this same step.
         Admitted requests move to self.running."""
         raise NotImplementedError("ContinuousBatcher.schedule (TestContinuous)")
 
-    def complete(self, batch, now):
+    def complete(self, batch: Batch, now: float) -> None:
         """Same token bookkeeping as StaticBatcher; then drop finished
         requests from self.running right away."""
         raise NotImplementedError("ContinuousBatcher.complete (TestContinuous)")
 
 
-def _advance(batch, now):
+def _advance(
+    batch: "Batch",
+    now: float,  # simulated seconds
+) -> None:
     """Shared token bookkeeping for both policies: every request in the
     batch made one token at time `now` (set first_token if unset, add 1 to
     generated, set finished when generated reaches output_len)."""
     raise NotImplementedError("_advance (TestStatic)")
 
 
-def summarize(requests):
+def summarize(
+    requests: Sequence["Request"],
+) -> Dict[str, float]:  # throughput, ttft_p50, ttft_p99, latency_p50, latency_p99
     """Return a dict for finished requests:
         throughput      total generated tokens / (last finish - first arrival)
         ttft_p50, ttft_p99          time to first token (first_token - arrival)
@@ -148,7 +154,11 @@ def summarize(requests):
 # ---- scaffold: the event loop and a workload ---------------------------------
 
 
-def simulate(requests, scheduler, cost=None):
+def simulate(
+    requests: List["Request"],
+    scheduler: Union["StaticBatcher", "ContinuousBatcher"],
+    cost: Optional["CostModel"] = None,  # default CostModel()
+) -> List["Request"]:  # the same objects, timestamps filled in
     """Run the requests through the scheduler on a simulated clock. Returns
     the same request objects, filled in. Idle time skips straight to the
     next arrival."""
@@ -170,7 +180,13 @@ def simulate(requests, scheduler, cost=None):
     return requests
 
 
-def workload(n=200, rate=8.0, seed=0, prompt=(20, 200), output=(10, 300)):
+def workload(
+    n: int = 200,
+    rate: float = 8.0,  # arrivals per second
+    seed: int = 0,
+    prompt: Tuple[int, int] = (20, 200),  # (min, max) prompt tokens
+    output: Tuple[int, int] = (10, 300),  # (min, max) output tokens
+) -> List["Request"]:
     """n requests, Poisson arrivals at `rate` per second, prompt and output
     lengths uniform in the given ranges. Real traffic is skewed toward short
     outputs with a long tail; the uniform range keeps it readable."""

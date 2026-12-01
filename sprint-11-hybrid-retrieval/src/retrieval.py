@@ -32,33 +32,34 @@ import re
 from collections import Counter, defaultdict
 
 import numpy as np
+from typing import Callable, Dict, List, Optional, Sequence
 
 WORD = re.compile(r"[a-z0-9]+")
 
 
-def tokenize(text):
+def tokenize(text: str) -> List[str]:  # lowercase terms
     """Lowercase, then every run of letters/digits is a term: WORD.findall.
     (Stemming and stop words are stretch goals.)"""
     raise NotImplementedError("tokenize (TestBM25)")
 
 
 class InvertedIndex:
-    def __init__(self, k1=1.5, b=0.75):
+    def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
         self.k1, self.b = k1, b
         self.postings = defaultdict(dict)  # term -> {doc_id: term frequency}
         self.doc_len = {}  # doc_id -> number of terms
 
-    def add(self, doc_id, text):
+    def add(self, doc_id: int, text: str) -> None:
         """Tokenize; record each term's count in this doc in postings, and
         the doc's length in doc_len."""
         raise NotImplementedError("add (TestBM25)")
 
-    def idf(self, term):
+    def idf(self, term: str) -> float:
         """Lucene's BM25 idf: ln(1 + (N - df + 0.5) / (df + 0.5)),
         N = number of docs, df = docs containing the term. Always > 0."""
         raise NotImplementedError("idf (TestBM25)")
 
-    def bm25_scores(self, query):
+    def bm25_scores(self, query: str) -> Dict[int, float]:  # doc_id -> score
         """{doc_id: score} for every doc containing at least one query term:
 
             sum over query terms t (repeats count again) of
@@ -68,7 +69,7 @@ class InvertedIndex:
         document. That's the point of an inverted index."""
         raise NotImplementedError("bm25_scores (TestBM25)")
 
-    def search(self, query, k=10):
+    def search(self, query: str, k: int = 10) -> List[int]:  # doc ids, best first
         """Top k doc ids by BM25, best first (ties: smaller id first)."""
         raise NotImplementedError("search (TestBM25)")
 
@@ -84,17 +85,25 @@ class SIFEmbedder:
         (the direction every text shares, mostly "this is English"), and
         normalize to unit length."""
 
-    def __init__(self, E, encode, a=1e-3):
+    def __init__(
+        self,
+        E: np.ndarray,  # (vocab, dim)  token embedding table, e.g. GPT-2's wte
+        encode: Callable[[str], List[int]],  # text -> token ids (rows of E)
+        a: float = 1e-3,
+    ) -> None:
         self.E, self.encode, self.a = np.asarray(E, np.float32), encode, a
 
-    def _raw(self, text):
+    def _raw(self, text: str) -> np.ndarray:  # (dim,)  weighted mean of E rows
         ids = self.encode(text)
         if not ids:
             return np.zeros(self.E.shape[1], np.float32)
         w = np.array([self.weights[i] for i in ids], np.float32)
         return (w[:, None] * self.E[ids]).sum(axis=0) / len(ids)
 
-    def fit(self, texts):
+    def fit(
+        self,
+        texts: Sequence[str],  # n corpus texts
+    ) -> np.ndarray:  # (n, dim)  their embeddings
         """1. count token frequencies over all texts -> p(token) (tokens
            never seen get p = 0, so weight 1)
         2. self.weights = a / (a + p) for every vocab id (an array)
@@ -104,15 +113,19 @@ class SIFEmbedder:
         Returns the embeddings of `texts` (embed() applied to each)."""
         raise NotImplementedError("fit (TestSIF)")
 
-    def _finish(self, v):
+    def _finish(self, v: np.ndarray) -> np.ndarray:  # (dim,) -> (dim,) unit length
         """Remove the projection on self.pc, normalize (zero stays zero)."""
         raise NotImplementedError("_finish (TestSIF)")
 
-    def embed(self, text):
+    def embed(self, text: str) -> np.ndarray:  # (dim,) unit length
         return self._finish(self._raw(text))
 
 
-def rrf(rankings, k=60, weights=None):
+def rrf(
+    rankings: Sequence[Sequence[int]],  # several lists of doc ids, each best first
+    k: int = 60,
+    weights: Optional[Sequence[float]] = None,  # one per ranking; default 1 each
+) -> List[int]:  # every id seen, best fused score first
     """Reciprocal Rank Fusion. rankings: lists of doc ids, best first.
     Return all ids that appear anywhere, by sum of w / (k + rank) with
     rank starting at 1 and w the ranking's weight (default 1 each), best
@@ -120,18 +133,32 @@ def rrf(rankings, k=60, weights=None):
     raise NotImplementedError("rrf (TestFusion)")
 
 
-def hybrid_search(index, dense_search, query, k=10, depth=50, bm25_weight=1.0):
+def hybrid_search(
+    index: "InvertedIndex",
+    dense_search: Callable[[str, int], List[int]],  # (query, depth) -> doc ids, best first
+    query: str,
+    k: int = 10,
+    depth: int = 50,  # how many results to take from each side before fusing
+    bm25_weight: float = 1.0,
+) -> List[int]:  # top k doc ids
     """BM25 top `depth` and dense top `depth` (dense_search(query, depth)
     returns ids best first), fused with rrf (BM25's ranking weighted by
     bm25_weight, dense by 1); return the top k."""
     raise NotImplementedError("hybrid_search (TestFusion)")
 
 
-def recall_at_k(found, relevant, k):
+def recall_at_k(
+    found: Sequence[int],  # doc ids, best first
+    relevant: Sequence[int],  # the right answers
+    k: int,
+) -> float:
     """|top-k found ∩ relevant| / |relevant|"""
     raise NotImplementedError("recall_at_k (TestMetrics)")
 
 
-def mrr(found, relevant):
+def mrr(
+    found: Sequence[int],  # doc ids, best first
+    relevant: Sequence[int],
+) -> float:  # 1 / rank of the first hit, or 0.0
     """1 / rank of the first relevant result (rank from 1); 0 if none."""
     raise NotImplementedError("mrr (TestMetrics)")

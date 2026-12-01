@@ -29,34 +29,52 @@ import math
 import random
 
 import numpy as np
+from typing import Dict, List, Sequence, Tuple
 
 
-def normalize(X):
+def normalize(
+    X: np.ndarray,  # (n, d)  or (d,) for one vector
+) -> np.ndarray:  # same shape, float32, rows of length 1
     """Rows scaled to length 1 (float32). An all-zero row stays zero."""
     raise NotImplementedError("normalize (TestBruteForce)")
 
 
-def top_k(scores, k):
+def top_k(
+    scores: np.ndarray,  # (n,)  one score per row
+    k: int,
+) -> np.ndarray:  # (k,) row indices, best first
     """Indices of the k highest scores, best first (np.argpartition, then
     sort just those k)."""
     raise NotImplementedError("top_k (TestBruteForce)")
 
 
 class BruteForce:
-    def __init__(self, X):
+    def __init__(self, X: np.ndarray) -> None:  # X: (n, d)
         self.X = normalize(X)
 
-    def search(self, q, k=10):
+    def search(
+        self,
+        q: np.ndarray,  # (d,)  one query vector
+        k: int = 10,
+    ) -> Tuple[np.ndarray, np.ndarray]:  # ids: (k,) int, best first;  sims: (k,) float
         """Return (ids, sims) of the k most similar rows, best first."""
         raise NotImplementedError("BruteForce.search (TestBruteForce)")
 
 
-def recall_at_k(found, truth):
+def recall_at_k(
+    found: Sequence[int],  # ids an index returned
+    truth: Sequence[int],  # the exact top-k ids (from BruteForce)
+) -> float:  # 0.0 .. 1.0
     """Share of the true neighbours that were found: |found ∩ truth| / |truth|."""
     raise NotImplementedError("recall_at_k (TestBruteForce)")
 
 
-def kmeans(X, k, iters=20, seed=0):
+def kmeans(
+    X: np.ndarray,  # (n, d)  unit vectors
+    k: int,  # number of clusters
+    iters: int = 20,
+    seed: int = 0,
+) -> Tuple[np.ndarray, np.ndarray]:  # centroids: (k, d) unit vectors;  labels: (n,) ints in 0..k-1
     """Spherical k-means on unit vectors. Return (centroids (k, d), labels (n,)).
 
     1. start from k distinct rows of X picked with np.random.default_rng(seed)
@@ -68,15 +86,24 @@ def kmeans(X, k, iters=20, seed=0):
 
 
 class IVFIndex:
-    def __init__(self, n_lists=64, seed=0):
+    def __init__(
+        self,
+        n_lists: int = 64,  # number of clusters (inverted lists)
+        seed: int = 0,
+    ) -> None:
         self.n_lists, self.seed = n_lists, seed
 
-    def build(self, X):
+    def build(self, X: np.ndarray) -> "IVFIndex":  # X: (n, d); returns self, so IVFIndex(...).build(X) works
         """normalize; kmeans into n_lists; self.lists[j] = array of the row
         ids assigned to centroid j."""
         raise NotImplementedError("IVFIndex.build (TestIVF)")
 
-    def search(self, q, k=10, nprobe=4):
+    def search(
+        self,
+        q: np.ndarray,  # (d,)
+        k: int = 10,
+        nprobe: int = 4,  # lists to scan
+    ) -> Tuple[np.ndarray, np.ndarray]:  # ids: (k,) int, best first;  sims: (k,) float
         """Scan the nprobe lists whose centroids are most similar to q;
         exact top-k among their rows. Return (ids, sims)."""
         raise NotImplementedError("IVFIndex.search (TestIVF)")
@@ -86,7 +113,12 @@ class HNSW:
     """Graph search. self.graph[layer][node] = list of neighbour ids.
     Layer 0 holds every node; each layer up holds about 1/M as many."""
 
-    def __init__(self, M=16, ef_construction=100, seed=0):
+    def __init__(
+        self,
+        M: int = 16,  # max links per node above layer 0 (M0 = 2M on layer 0)
+        ef_construction: int = 100,  # candidate list size while building
+        seed: int = 0,
+    ) -> None:
         self.M, self.M0 = M, 2 * M  # max links per node on upper layers / layer 0
         self.ef_construction = ef_construction
         self.mL = 1 / math.log(M)
@@ -96,14 +128,24 @@ class HNSW:
         self.X = None
         self.n_dist = 0  # distance computations, for the benchmark
 
-    def _sim(self, q, i):
+    def _sim(
+        self,
+        q: np.ndarray,  # (d,)
+        i: int,  # node id (row of self.X)
+    ) -> float:
         self.n_dist += 1
         return float(self.X[i] @ q)
 
-    def _random_level(self):
+    def _random_level(self) -> int:
         return int(-math.log(1.0 - self.rng.random()) * self.mL)
 
-    def _search_layer(self, q, entry, ef, layer):
+    def _search_layer(
+        self,
+        q: np.ndarray,  # (d,)
+        entry: int,  # node id to start from
+        ef: int,  # how many results to keep
+        layer: int,
+    ) -> List[Tuple[float, int]]:  # up to ef (sim, id) pairs, best first
         """Best-first search on one layer from `entry`. Return up to ef
         (sim, id) pairs, best first.
 
@@ -116,7 +158,12 @@ class HNSW:
         goes into both heaps."""
         raise NotImplementedError("_search_layer (TestHNSW)")
 
-    def _select(self, base, candidates, m):
+    def _select(
+        self,
+        base: int,  # node id the links are for
+        candidates: List[int],  # ids, most similar to base first
+        m: int,  # how many to keep
+    ) -> List[int]:  # chosen neighbour ids
         """The paper's neighbour heuristic (Algorithm 4). From `candidates`
         (ids, most similar to `base` first), keep a candidate c only if c
         is more similar to base than to every neighbour already kept; stop
@@ -130,13 +177,18 @@ class HNSW:
         room for the long links between clusters."""
         raise NotImplementedError("_select (TestHNSW)")
 
-    def _connect(self, node, neighbours, layer):
+    def _connect(
+        self,
+        node: int,
+        neighbours: List[int],
+        layer: int,
+    ) -> None:
         """Link node <-> each neighbour on `layer`. If a neighbour now has
         more than its limit (M0 on layer 0, M above), re-choose its links
         with _select (its current links, most similar first)."""
         raise NotImplementedError("_connect (TestHNSW)")
 
-    def build(self, X):
+    def build(self, X: np.ndarray) -> "HNSW":  # X: (n, d); returns self, so HNSW(...).build(X) works
         """Insert rows one by one. For each new node with level L
         (_random_level()):
         - grow self.graph so it has layers 0..L
@@ -151,17 +203,28 @@ class HNSW:
         raise NotImplementedError("HNSW.build (TestHNSW)")
 
     @property
-    def _level_of_entry(self):
+    def _level_of_entry(self) -> int:
         return max(layer for layer in range(len(self.graph)) if self.entry in self.graph[layer])
 
-    def search(self, q, k=10, ef=64):
+    def search(
+        self,
+        q: np.ndarray,  # (d,)
+        k: int = 10,
+        ef: int = 64,  # layer-0 candidate list size (bigger = better recall, slower)
+    ) -> Tuple[np.ndarray, np.ndarray]:  # ids: (k,) int, best first;  sims: (k,) float
         """Greedy (ef=1) from the top layer down to layer 1, then
         _search_layer on layer 0 with max(ef, k). Return (ids, sims) of the
         best k."""
         raise NotImplementedError("HNSW.search (TestHNSW)")
 
 
-def clustered(n=2000, d=32, clusters=20, spread=0.3, seed=0):
+def clustered(
+    n: int = 2000,
+    d: int = 32,
+    clusters: int = 20,
+    spread: float = 0.3,
+    seed: int = 0,
+) -> np.ndarray:  # (n, d) float32
     """Scaffold: n vectors in `clusters` gaussian blobs: easy to reason
     about, and harder than uniform noise for an index."""
     rng = np.random.default_rng(seed)

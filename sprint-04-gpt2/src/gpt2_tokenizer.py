@@ -42,11 +42,12 @@ from regex_tokenizer import (
     SPLIT_PATTERN,
     merge_pair,
 )  # noqa: E402  (your Part 3 pattern)
+from typing import Dict, List, Sequence, Tuple
 
 EOT = "<|endoftext|>"
 
 
-def bytes_to_unicode():
+def bytes_to_unicode() -> Dict[int, str]:  # byte 0..255 -> one printable char
     """Return {byte: char} for all 256 bytes.
 
     Kept as themselves (char = chr(byte)), in this order:
@@ -69,7 +70,11 @@ def bytes_to_unicode():
 
 
 class GPT2Tokenizer:
-    def __init__(self, vocab, merges):
+    def __init__(
+        self,
+        vocab: Dict[str, int],  # token string -> id (vocab.json)
+        merges: List[Tuple[str, str]],  # (left, right) in rank order (merges.txt)
+    ) -> None:
         """vocab: {token_string: id}. merges: [(left_string, right_string)]
         in rank order. Use from_files() to load the real ones."""
         self.vocab = vocab
@@ -82,7 +87,7 @@ class GPT2Tokenizer:
         self._cache = {}
 
     @classmethod
-    def from_files(cls, vocab_path, merges_path):
+    def from_files(cls, vocab_path: str, merges_path: str) -> "GPT2Tokenizer":
         vocab = json.load(open(vocab_path, encoding="utf-8"))
         merges = []
         for line in open(merges_path, encoding="utf-8"):
@@ -94,7 +99,10 @@ class GPT2Tokenizer:
         return cls(vocab, merges)
 
     @staticmethod
-    def build_ranks(vocab, merges):
+    def build_ranks(
+        vocab: Dict[str, int],
+        merges: List[Tuple[str, str]],
+    ) -> Dict[Tuple[int, int], Tuple[int, int]]:  # (left_id, right_id) -> (rank, merged_id)
         """Return {(left_id, right_id): (rank, merged_id)}.
 
         For merge number r, (left, right): look up the ids of left, right and
@@ -109,7 +117,7 @@ class GPT2Tokenizer:
             ranks[(val_left, val_right)] = (r, val_sum)
         return ranks
 
-    def _encode_chunk(self, chunk):
+    def _encode_chunk(self, chunk: str) -> List[int]:
         """One pre-split chunk (a str) -> list of token ids.
 
         Start: chunk.encode("utf-8"), each byte -> its table char -> its id
@@ -142,7 +150,7 @@ class GPT2Tokenizer:
 
             token_ids = merge_pair(token_ids=token_ids, pair=best_pair, new_id=new_id)
 
-    def encode(self, text):
+    def encode(self, text: str) -> List[int]:
         """Split with the Part 3 pattern, encode each chunk (cached)."""
         out = []
         for chunk in self._pattern.findall(text):
@@ -152,7 +160,7 @@ class GPT2Tokenizer:
             out.extend(ids)
         return out
 
-    def decode(self, ids, errors="replace"):
+    def decode(self, ids: Sequence[int], errors: str = "replace") -> str:
         """ids -> token strings -> table chars -> bytes -> UTF-8 text.
         A single id can be half of a multi-byte character, so decoding a
         token at a time (when streaming) needs errors="replace"."""
@@ -161,6 +169,6 @@ class GPT2Tokenizer:
         byte_list = [self.byte_decoder[s] for s in token_string]
         return bytes(byte_list).decode("UTF-8", errors=errors)
 
-    def token_bytes(self, i):
+    def token_bytes(self, i: int) -> bytes:
         """The raw bytes of one token (scaffold helper for streaming)."""
         return bytes(self.byte_decoder[c] for c in self.inverse[i])

@@ -27,9 +27,10 @@ import random
 
 from src.scalar.engine import Value
 from src.scalar.nn import Layer, Module
+from typing import List, Optional, Sequence
 
 
-def softmax(xs):
+def softmax(xs: List[Value]) -> List[Value]:  # same length, sums to 1
     """Turn a list of Values into weights that sum to 1.
 
     xs: list of Values (the scores). Returns a list of Values the same
@@ -42,7 +43,7 @@ def softmax(xs):
     return [e / sums_exp for e in exps]
 
 
-def gelu(x):
+def gelu(x: Value) -> Value:
     """Gaussian Error Linear Unit, tanh approximation (one Value in/out).
 
     gelu(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))).
@@ -54,7 +55,7 @@ def gelu(x):
     return 0.5 * x * (1 + (math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)).tanh())
 
 
-def _dot(a, b):
+def _dot(a: List[Value], b: List[Value]) -> Value:
     """Dot product of two equal-length lists of Values -> one Value."""
     if len(a) != len(b):
         raise ValueError("Vectors must be the same length")
@@ -64,7 +65,7 @@ def _dot(a, b):
     return out
 
 
-def _vec_add(a, b):
+def _vec_add(a: List[Value], b: List[Value]) -> List[Value]:
     """Element-wise sum of two equal-length lists of Values."""
     if len(a) != len(b):
         raise ValueError("Vectors must be the same length")
@@ -82,14 +83,14 @@ class CausalSelfAttention(Module):
     of a fill-in-the-blank model.
     """
 
-    def __init__(self, d_model, head_dim):
+    def __init__(self, d_model: int, head_dim: int) -> None:
         self.d_model = d_model
         self.head_dim = head_dim
         self.Wq = Layer(d_model, head_dim, nonlin=False)
         self.Wk = Layer(d_model, head_dim, nonlin=False)
         self.Wv = Layer(d_model, head_dim, nonlin=False)
 
-    def __call__(self, x):
+    def __call__(self, x: List[List[Value]]) -> List[List[Value]]:  # T rows of d_model -> T rows of head_dim
         out = []
         for i in range(len(x)):
             # first the query
@@ -120,7 +121,7 @@ class CausalSelfAttention(Module):
 
         return out
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         return self.Wq.parameters() + self.Wk.parameters() + self.Wv.parameters()
 
 
@@ -133,7 +134,7 @@ class MultiHeadAttention(Module):
     start of the sentence) while the total width stays d_model.
     """
 
-    def __init__(self, d_model, n_head):
+    def __init__(self, d_model: int, n_head: int) -> None:
         assert d_model % n_head == 0
         self.d_model = d_model
         self.n_head = n_head
@@ -143,7 +144,7 @@ class MultiHeadAttention(Module):
         ]
         self.Wout = Layer(d_model, d_model, nonlin=False)
 
-    def __call__(self, x):
+    def __call__(self, x: List[List[Value]]) -> List[List[Value]]:  # T rows of d_model -> same
         outputs = []
         for head in self.heads:
             outputs.append(head(x))
@@ -156,7 +157,7 @@ class MultiHeadAttention(Module):
             out.append(self.Wout(concat))
         return out
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         ps = []
         for h in self.heads:
             ps.extend(h.parameters())
@@ -171,20 +172,20 @@ class LayerNorm(Module):
     network learns how much normalization it wants.
     """
 
-    def __init__(self, d_model, eps=1e-5):
+    def __init__(self, d_model: int, eps: float = 1e-5) -> None:
         self.d_model = d_model
         self.eps = eps
         self.gamma = [Value(1.0) for _ in range(d_model)]
         self.beta = [Value(0.0) for _ in range(d_model)]
 
-    def __call__(self, x):
+    def __call__(self, x: List[Value]) -> List[Value]:  # one row of d_model -> same
         mean = sum(x) / len(x)
         var = sum((v - mean) ** 2 for v in x) / len(x)
         std = (var + 1e-5) ** 0.5
         out = [(v - mean) / std for v in x]
         return [g * o + b for g, o, b in zip(self.gamma, out, self.beta)]
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         return self.gamma + self.beta
 
 
@@ -196,18 +197,18 @@ class FeedForward(Module):
     positions, the feedforward digests it at each position alone.
     """
 
-    def __init__(self, d_model, hidden=None):
+    def __init__(self, d_model: int, hidden: Optional[int] = None) -> None:
         self.d_model = d_model
         self.hidden = hidden or 4 * d_model
         self.fc1 = Layer(d_model, self.hidden, nonlin=False)
         self.fc2 = Layer(self.hidden, d_model, nonlin=False)
 
-    def __call__(self, x):
+    def __call__(self, x: List[Value]) -> List[Value]:  # one row of d_model -> same
         first_pass = self.fc1(x)
         activation = [gelu(v) for v in first_pass]
         return self.fc2(activation)
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         return self.fc1.parameters() + self.fc2.parameters()
 
 
@@ -220,21 +221,21 @@ class Block(Module):
     stable. x is a list of T vectors; the return is the same shape.
     """
 
-    def __init__(self, d_model, n_head):
+    def __init__(self, d_model: int, n_head: int) -> None:
         self.d_model = d_model
         self.ln1 = LayerNorm(d_model)
         self.attn = MultiHeadAttention(d_model, n_head)
         self.ln2 = LayerNorm(d_model)
         self.mlp = FeedForward(d_model)
 
-    def __call__(self, x):
+    def __call__(self, x: List[List[Value]]) -> List[List[Value]]:  # T rows of d_model -> same
         attn_out = self.attn([self.ln1(v) for v in x])
         x = [_vec_add(v, a) for v, a in zip(x, attn_out)]
         mlp_out = [self.mlp(self.ln2(v)) for v in x]
         x = [_vec_add(v, m) for v, m in zip(x, mlp_out)]
         return x
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         return (
             self.ln1.parameters()
             + self.attn.parameters()
@@ -251,17 +252,17 @@ class Embedding(Module):
     training updates exactly the rows that were used.
     """
 
-    def __init__(self, n, d_model):
+    def __init__(self, n: int, d_model: int) -> None:
         self.n = n
         self.d_model = d_model
         self.weight = [
             [Value(random.uniform(-1, 1)) for _ in range(d_model)] for _ in range(n)
         ]
 
-    def __call__(self, idx):
+    def __call__(self, idx: int) -> List[Value]:  # one id -> its row of d_model
         return list(self.weight[idx])
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         return [v for row in self.weight for v in row]
 
 
@@ -273,7 +274,14 @@ class Transformer(Module):
     blocks stacked. block_size: longest context the model ever sees.
     """
 
-    def __init__(self, vocab_size, d_model=16, n_head=2, n_layer=1, block_size=8):
+    def __init__(
+        self,
+        vocab_size: int,
+        d_model: int = 16,
+        n_head: int = 2,
+        n_layer: int = 1,
+        block_size: int = 8,
+    ) -> None:
         self.vocab_size = vocab_size
         self.d_model = d_model
         self.n_head = n_head
@@ -285,7 +293,7 @@ class Transformer(Module):
         self.ln_f = LayerNorm(d_model)
         self.lm_head = Layer(d_model, vocab_size, nonlin=False)
 
-    def __call__(self, idx):
+    def __call__(self, idx: Sequence[int]) -> List[List[Value]]:  # T ids -> T rows of vocab logits
         """idx: list of token ids, length T. Returns T logit vectors."""
         x = [self.tok_emb(t) for t in idx]
         x = [_vec_add(tok, self.pos_emb(i)) for i, tok in enumerate(x)]
@@ -294,7 +302,7 @@ class Transformer(Module):
         x = [self.ln_f(v) for v in x]
         return [self.lm_head(v) for v in x]
 
-    def loss(self, idx):
+    def loss(self, idx: Sequence[int]) -> Value:
         """Mean cross-entropy: logits at position t predict token t+1.
 
         Returns one scalar Value. loss = mean over t of
@@ -307,7 +315,13 @@ class Transformer(Module):
             losses.append(-probs[idx[t + 1]].log())
         return sum(losses) / len(losses)
 
-    def generate(self, idx, n_new, temperature=1.0, greedy=False):
+    def generate(
+        self,
+        idx: List[int],
+        n_new: int,
+        temperature: float = 1.0,
+        greedy: bool = False,
+    ) -> List[int]:
         """Extend idx by n_new tokens. Greedy takes the argmax; otherwise
         sample from softmax(logits / temperature). Returns the full list."""
         for _ in range(n_new):
@@ -327,7 +341,7 @@ class Transformer(Module):
             idx = idx + [nxt]
         return idx
 
-    def parameters(self):
+    def parameters(self) -> List[Value]:
         ps = self.tok_emb.parameters() + self.pos_emb.parameters()
         for b in self.blocks:
             ps.extend(b.parameters())

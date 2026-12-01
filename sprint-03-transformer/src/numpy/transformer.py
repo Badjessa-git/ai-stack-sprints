@@ -34,9 +34,10 @@ import numpy as np
 
 from src.numpy.engine import Tensor, concat, dropout
 from src.numpy.nn import Linear, Module
+from typing import List, Optional, Sequence, Union
 
 
-def softmax(xs, axis=-1):
+def softmax(xs: Tensor, axis: int = -1) -> Tensor:  # same shape; sums to 1 along axis
     """xs: Tensor. Returns a Tensor of the same shape, summing to 1 along
     `axis`. The max is subtracted first (a plain number, not part of the
     graph) so exp() never overflows — same trick as the scalar softmax.
@@ -47,7 +48,7 @@ def softmax(xs, axis=-1):
     return e / s
 
 
-def gelu(x):
+def gelu(x: Tensor) -> Tensor:  # same shape
     """Gaussian Error Linear Unit, tanh approximation — same formula as
     the scalar gelu, on whole arrays.
 
@@ -63,14 +64,14 @@ class CausalSelfAttention(Module):
     Position t may only look at positions 0..t, never ahead.
     """
 
-    def __init__(self, d_model, head_dim):
+    def __init__(self, d_model: int, head_dim: int) -> None:
         self.d_model = d_model
         self.head_dim = head_dim
         self.Wq = Linear(d_model, head_dim)
         self.Wk = Linear(d_model, head_dim)
         self.Wv = Linear(d_model, head_dim)
 
-    def __call__(self, x):
+    def __call__(self, x: Tensor) -> Tensor:  # (T, d_model) -> (T, head_dim)
         T = x.data.shape[0]
         q = self.Wq(x)
         k = self.Wk(x)
@@ -82,7 +83,7 @@ class CausalSelfAttention(Module):
         weights = softmax(scores + mask, axis=1)
         return weights @ v
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return self.Wq.parameters() + self.Wk.parameters() + self.Wv.parameters()
 
 
@@ -92,7 +93,7 @@ class MultiHeadAttention(Module):
     x: Tensor (T, d_model). Returns Tensor (T, d_model).
     """
 
-    def __init__(self, d_model, n_head):
+    def __init__(self, d_model: int, n_head: int) -> None:  # head_dim = d_model // n_head
         assert d_model % n_head == 0
         self.d_model = d_model
         self.n_head = n_head
@@ -102,12 +103,12 @@ class MultiHeadAttention(Module):
         ]
         self.Wout = Linear(d_model, d_model)
 
-    def __call__(self, x):
+    def __call__(self, x: Tensor) -> Tensor:  # (T, d_model) -> same shape
         outs = [head(x) for head in self.heads]
         concatted = concat(outs, axis=1)
         return self.Wout(concatted)
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         ps = []
         for h in self.heads:
             ps.extend(h.parameters())
@@ -121,36 +122,36 @@ class LayerNorm(Module):
     LayerNorm passes its input through almost unchanged.
     """
 
-    def __init__(self, d_model, eps=1e-5):
+    def __init__(self, d_model: int, eps: float = 1e-5) -> None:
         self.d_model = d_model
         self.eps = eps
         self.gamma = Tensor(np.ones(d_model))
         self.beta = Tensor(np.zeros(d_model))
 
-    def __call__(self, x):
+    def __call__(self, x: Tensor) -> Tensor:  # (T, d_model) -> same shape
         mean = x.mean(axis=1, keepdims=True)
         var = ((x - mean) ** 2).mean(axis=1, keepdims=True)
         std = (var + self.eps) ** 0.5
         out = (x - mean) / std
         return out * self.gamma + self.beta
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return [self.gamma, self.beta]
 
 
 class FeedForward(Module):
     """Linear -> GELU -> Linear. Hidden width defaults to 4x d_model."""
 
-    def __init__(self, d_model, hidden=None):
+    def __init__(self, d_model: int, hidden: Optional[int] = None) -> None:  # hidden defaults to 4 * d_model
         self.d_model = d_model
         self.hidden = hidden or 4 * d_model
         self.fc1 = Linear(d_model, self.hidden)
         self.fc2 = Linear(self.hidden, d_model)
 
-    def __call__(self, x):
+    def __call__(self, x: Tensor) -> Tensor:  # (T, d_model) -> same shape
         return self.fc2(gelu(self.fc1(x)))
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return self.fc1.parameters() + self.fc2.parameters()
 
 
@@ -168,7 +169,7 @@ class Block(Module):
     (generation) never drops anything.
     """
 
-    def __init__(self, d_model, n_head, dropout=0.0):
+    def __init__(self, d_model: int, n_head: int, dropout: float = 0.0) -> None:
         self.d_model = d_model
         self.dropout = dropout
         self.ln1 = LayerNorm(d_model)
@@ -176,7 +177,7 @@ class Block(Module):
         self.ln2 = LayerNorm(d_model)
         self.mlp = FeedForward(d_model)
 
-    def __call__(self, x, training=True):
+    def __call__(self, x: Tensor, training: bool = True) -> Tensor:  # (T, d_model) -> same shape
         attn_out = self.attn(self.ln1(x))
         if training and self.dropout > 0:
             attn_out = dropout(attn_out, self.dropout, training=True)
@@ -187,7 +188,7 @@ class Block(Module):
         x = x + mlp_out
         return x
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return (
             self.ln1.parameters()
             + self.attn.parameters()
@@ -205,7 +206,7 @@ class Embedding(Module):
     that appears twice gets both gradients).
     """
 
-    def __init__(self, n, d_model):
+    def __init__(self, n: int, d_model: int) -> None:  # table: (n, d_model)
         self.n = n
         self.d_model = d_model
         self.weight = Tensor(
@@ -214,10 +215,10 @@ class Embedding(Module):
             )
         )
 
-    def __call__(self, idx):
+    def __call__(self, idx: Sequence[int]) -> Tensor:  # ids (T,) -> (T, d_model)
         return self.weight[idx]
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return [self.weight]
 
 
@@ -229,8 +230,15 @@ class Transformer(Module):
     blocks stacked. block_size: longest context the model ever sees.
     """
 
-    def __init__(self, vocab_size, d_model=16, n_head=2, n_layer=1, block_size=8,
-                 dropout=0.0):
+    def __init__(
+        self,
+        vocab_size: int,
+        d_model: int = 16,
+        n_head: int = 2,
+        n_layer: int = 1,
+        block_size: int = 8,  # longest context
+        dropout: float = 0.0,
+    ) -> None:
         self.vocab_size = vocab_size
         self.d_model = d_model
         self.n_head = n_head
@@ -243,7 +251,7 @@ class Transformer(Module):
         self.ln_f = LayerNorm(d_model)
         self.lm_head = Linear(d_model, vocab_size)
 
-    def __call__(self, idx, training=True):
+    def __call__(self, idx: Sequence[int], training: bool = True) -> Tensor:  # ids (T,) -> logits (T, vocab)
         """idx: list of token ids, length T. Returns Tensor (T, vocab).
 
         training=True (the default, used by loss()) turns dropout on;
@@ -256,7 +264,7 @@ class Transformer(Module):
         x = self.ln_f(x)
         return self.lm_head(x)
 
-    def loss(self, idx):
+    def loss(self, idx: Sequence[int]) -> Tensor:  # scalar mean cross-entropy
         """Mean cross-entropy: logits at position t predict token t+1.
 
         Returns one scalar Tensor. loss = mean over t of
@@ -269,7 +277,13 @@ class Transformer(Module):
         target_probs = probs[(rows, targets)]
         return -target_probs.log().mean()
 
-    def generate(self, idx, n_new, temperature=1.0, greedy=False):
+    def generate(
+        self,
+        idx: List[int],  # prompt ids
+        n_new: int,
+        temperature: float = 1.0,
+        greedy: bool = False,
+    ) -> List[int]:  # prompt + n_new ids
         """Extend idx by n_new tokens. Greedy takes the argmax; otherwise
         sample from softmax(logits / temperature). Returns the full list."""
         for _ in range(n_new):
@@ -289,7 +303,7 @@ class Transformer(Module):
             idx = idx + [nxt]
         return idx
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         ps = self.tok_emb.parameters() + self.pos_emb.parameters()
         for b in self.blocks:
             ps.extend(b.parameters())

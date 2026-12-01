@@ -4,7 +4,7 @@ sys.path.insert(0, ".")
 from engine import Value
 
 
-def ladder(depth):
+def ladder(depth: int) -> Value:  # top node of a 2-wide graph `depth` levels deep
     # Two nodes per level; each depends on BOTH nodes below.
     # Unique nodes: ~2*depth. Paths from top to bottom: 2**depth.
     l1, l2 = Value(1.0), Value(2.0)

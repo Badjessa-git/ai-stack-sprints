@@ -8,6 +8,7 @@ else in the transformer imports from here unchanged.
 """
 
 import math
+from typing import Tuple, Union
 
 
 class Value:
@@ -19,7 +20,13 @@ class Value:
     the README discussion ("The standard feasible representation").
     """
 
-    def __init__(self, data, _children=(), _op="", label=""):
+    def __init__(
+        self,
+        data: float,  # the number this node holds
+        _children: Tuple["Value", ...] = (),  # the nodes it was computed from
+        _op: str = "",  # the op that made it, e.g. "+", for graph drawings
+        label: str = "",
+    ) -> None:
         self.data = data
         self.grad = 0.0
         # graph structure: which Values produced me, via which op,
@@ -31,7 +38,7 @@ class Value:
 
     # ---- binary ops: forward value + children + local backward rule ----
 
-    def __add__(self, other):
+    def __add__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(self.data + other.data, (self, other), "add")
             out._backward = lambda: [
@@ -50,7 +57,7 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __radd__(self, other):
+    def __radd__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(self.data + other.data, (self, other), "radd")
             out._backward = lambda: [
@@ -69,7 +76,7 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __mul__(self, other):
+    def __mul__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(self.data * other.data, (self, other), "mul")
             out._backward = lambda: [
@@ -88,7 +95,7 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(self.data * other.data, (self, other), "rmul")
             out._backward = lambda: [
@@ -107,7 +114,7 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __pow__(self, other):
+    def __pow__(self, other: float) -> "Value":  # plain-number exponent
         if isinstance(other, int) or isinstance(other, float):
             out = Value(self.data**other, (self, Value(other)), "pow")
             out._backward = lambda: [
@@ -121,12 +128,12 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __neg__(self):
+    def __neg__(self) -> "Value":
         out = Value(self.data * -1, [self], "neg")
         out._backward = lambda: [setattr(self, "grad", self.grad + out.grad * -1)]
         return out
 
-    def __sub__(self, other):
+    def __sub__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(self.data - other.data, (self, other), "sub")
             out._backward = lambda: [
@@ -145,7 +152,7 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __rsub__(self, other):
+    def __rsub__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(other.data - self.data, (self, other), "rsub")
             out._backward = lambda: [
@@ -164,7 +171,7 @@ class Value:
         else:
             raise RuntimeError("Incompatible types as input")
 
-    def __truediv__(self, other):
+    def __truediv__(self, other: Union["Value", float]) -> "Value":
         if isinstance(other, Value):
             out = Value(self.data / other.data, (self, other), "div")
             out._backward = lambda: [
@@ -191,7 +198,7 @@ class Value:
 
     # ---- unary ops ----
 
-    def relu(self):
+    def relu(self) -> "Value":
         if self.data <= 0:
             out = Value(0.0, [self], "rlu")
             out._backward = lambda: [setattr(self, "grad", self.grad + 0)]
@@ -201,7 +208,7 @@ class Value:
         out._backward = lambda: [setattr(self, "grad", self.grad + out.grad)]
         return out
 
-    def tanh(self):
+    def tanh(self) -> "Value":
         y = math.tanh(self.data)
         out = Value(y, [self], "tanh")
         out._backward = lambda: [
@@ -209,13 +216,13 @@ class Value:
         ]
         return out
 
-    def exp(self):
+    def exp(self) -> "Value":
         y = math.exp(self.data)
         out = Value(y, [self], "exp")
         out._backward = lambda: [setattr(self, "grad", out.grad * math.exp(self.data))]
         return out
 
-    def log(self):
+    def log(self) -> "Value":
         y = math.log(self.data)
         out = Value(y, [self], "log")
         out._backward = lambda: [setattr(self, "grad", out.grad / self.data)]
@@ -223,7 +230,7 @@ class Value:
 
     # ---- the sweep ----
 
-    def backward(self):
+    def backward(self) -> None:  # fills .grad on every node in the graph
         """Reverse-mode differentiation over the graph ending at this node.
 
         Zero every grad in the graph, set this node's grad to 1.0, then walk
@@ -259,5 +266,5 @@ class Value:
         for node in topo:
             node._backward()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Value(data={self.data}, grad={self.grad})"

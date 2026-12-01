@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .deps import sprint
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 _s4 = sprint("sprint-04-gpt2")
 load_safetensors = _s4.safetensors.load
@@ -55,11 +56,11 @@ class LlamaConfig:
     tied: bool = True
 
     @property
-    def head_dim(self):
+    def head_dim(self) -> int:  # D = dim // n_head
         return self.dim // self.n_head
 
     @classmethod
-    def from_json(cls, path):
+    def from_json(cls, path: str) -> "LlamaConfig":
         c = json.load(open(path))
         return cls(
             vocab_size=c["vocab_size"], dim=c["hidden_size"], n_layer=c["num_hidden_layers"],
@@ -74,26 +75,39 @@ class LlamaConfig:
 # ---- ops --------------------------------------------------------------------
 
 
-def rms_norm(x, w, eps=1e-5):
+def rms_norm(
+    x: np.ndarray,  # (T, dim)  any (..., dim) works
+    w: np.ndarray,  # (dim,)  scale, no bias
+    eps: float = 1e-5,
+) -> np.ndarray:  # same shape as x
     """x / sqrt(mean(x**2 over the last axis) + eps) * w. No mean is
     subtracted and there is no bias: that's the whole difference from
     LayerNorm."""
     raise NotImplementedError("rms_norm (TestOps)")
 
 
-def silu(x):
+def silu(x: np.ndarray) -> np.ndarray:  # any shape -> same shape
     """x * sigmoid(x), also called swish."""
     raise NotImplementedError("silu (TestOps)")
 
 
-def swiglu(x, w_gate, w_up, w_down):
+def swiglu(
+    x: np.ndarray,  # (T, dim)
+    w_gate: np.ndarray,  # (hidden, dim)  PyTorch layout (out, in): use .T
+    w_up: np.ndarray,  # (hidden, dim)
+    w_down: np.ndarray,  # (dim, hidden)
+) -> np.ndarray:  # (T, dim)
     """The Llama MLP. Weights are PyTorch layout (out, in):
         (silu(x @ w_gate.T) * (x @ w_up.T)) @ w_down.T
     The gate decides, per hidden unit, how much of `up` gets through."""
     raise NotImplementedError("swiglu (TestOps)")
 
 
-def rope_tables(head_dim, max_pos, theta=10000.0):
+def rope_tables(
+    head_dim: int,  # D (64)
+    max_pos: int,  # longest sequence (2048)
+    theta: float = 10000.0,
+) -> Tuple[np.ndarray, np.ndarray]:  # cos, sin: each (max_pos, D) float32
     """Return (cos, sin), each (max_pos, head_dim), float32.
 
     Frequencies: inv_freq[i] = 1 / theta ** (2i / head_dim) for i in
@@ -107,7 +121,12 @@ def rope_tables(head_dim, max_pos, theta=10000.0):
     raise NotImplementedError("rope_tables (TestRope)")
 
 
-def apply_rope(x, cos, sin, positions):
+def apply_rope(
+    x: np.ndarray,  # (H, T, D)  q or k, heads first
+    cos: np.ndarray,  # (max_pos, D)
+    sin: np.ndarray,  # (max_pos, D)
+    positions: np.ndarray,  # (T,) ints: absolute positions of the T rows
+) -> np.ndarray:  # (H, T, D)
     """Rotate x (H, T, D) by the angles of `positions` (T ints).
 
         rotate_half(x) = concat(-x[..., D/2:], x[..., :D/2])
@@ -119,14 +138,25 @@ def apply_rope(x, cos, sin, positions):
     raise NotImplementedError("apply_rope (TestRope)")
 
 
-def repeat_kv(x, n_rep):
+def repeat_kv(
+    x: np.ndarray,  # (KVH, T, D)
+    n_rep: int,  # H // KVH (3 for SmolLM)
+) -> np.ndarray:  # (KVH * n_rep, T, D) = (H, T, D)
     """(KVH, T, D) -> (KVH * n_rep, T, D): each k/v head serves n_rep
     query heads in a row. Query head h uses kv head h // n_rep, so repeat
     each head n_rep times in place (np.repeat on axis 0, not np.tile)."""
     raise NotImplementedError("repeat_kv (TestAttention)")
 
 
-def attention(x, p, i, cfg, cos, sin, cache=None):
+def attention(
+    x: np.ndarray,  # (T, dim)  rms-normed new tokens
+    p: Dict[str, np.ndarray],  # weights: "layers.{i}.wq" (H*D, dim), "layers.{i}.wk" (KVH*D, dim), ...
+    i: int,  # block index
+    cfg: LlamaConfig,
+    cos: np.ndarray,  # (max_pos, D)
+    sin: np.ndarray,  # (max_pos, D)
+    cache: Optional["KVCache"] = None,  # Sprint 5's, built with n_head = n_kv_head
+) -> np.ndarray:  # (T, dim)
     """Grouped-query causal attention for block i. x: (T, dim) -> (T, dim).
 
     1. q = x @ wq.T -> (T, H, D) -> (H, T, D); k, v the same with KVH heads
@@ -145,7 +175,9 @@ def attention(x, p, i, cfg, cos, sin, cache=None):
 # ---- weights ------------------------------------------------------------------
 
 
-def expected_shapes(cfg):
+def expected_shapes(
+    cfg: LlamaConfig,
+) -> Dict[str, Tuple[int, ...]]:  # name -> shape
     s = {"embed": (cfg.vocab_size, cfg.dim), "norm": (cfg.dim,)}
     kv = cfg.n_kv_head * cfg.head_dim
     for i in range(cfg.n_layer):
@@ -178,7 +210,10 @@ HF_NAMES = {
 }
 
 
-def map_hf_names(tensors, cfg):
+def map_hf_names(
+    tensors: Dict[str, np.ndarray],  # raw HF names: "model.layers.0.self_attn.q_proj.weight", ...
+    cfg: LlamaConfig,
+) -> Dict[str, np.ndarray]:  # our names -> float32, shapes as expected_shapes(cfg)
     """Hugging Face Llama names -> this file's names, as strict as Sprint 4:
 
         model.embed_tokens.weight                 -> embed
@@ -192,7 +227,11 @@ def map_hf_names(tensors, cfg):
     raise NotImplementedError("map_hf_names (TestLoading)")
 
 
-def random_params(cfg, seed=0, scale=0.1):
+def random_params(
+    cfg: LlamaConfig,
+    seed: int = 0,
+    scale: float = 0.1,
+) -> Dict[str, np.ndarray]:
     rng = np.random.default_rng(seed)
     return {k: (np.ones(s, np.float32) if k.endswith("norm") else
                 (rng.standard_normal(s) * scale).astype(np.float32))
@@ -203,22 +242,30 @@ def random_params(cfg, seed=0, scale=0.1):
 
 
 class Llama:
-    def __init__(self, cfg, params):
+    def __init__(
+        self,
+        cfg: LlamaConfig,
+        params: Dict[str, np.ndarray],  # from map_hf_names
+    ) -> None:
         self.cfg, self.p = cfg, params
         self.cos, self.sin = rope_tables(cfg.head_dim, cfg.max_pos, cfg.rope_theta)
 
     @classmethod
-    def from_dir(cls, path):
+    def from_dir(cls, path: str) -> "Llama":
         cfg = LlamaConfig.from_json(os.path.join(path, "config.json"))
         return cls(cfg, map_hf_names(load_safetensors(os.path.join(path, "model.safetensors")), cfg))
 
-    def new_cache(self, max_len=None):
+    def new_cache(self, max_len: Optional[int] = None) -> "KVCache":
         """Sprint 5's KVCache, sized for the KV heads only."""
         c = self.cfg
         return sprint("sprint-05-kv-cache").kv_cache.KVCache(
             c.n_layer, c.n_kv_head, c.head_dim, max_len or c.max_pos)
 
-    def forward(self, ids, cache=None):
+    def forward(
+        self,
+        ids: Sequence[int],  # (T,)  with a cache: only the ids not yet cached
+        cache: Optional["KVCache"] = None,
+    ) -> np.ndarray:  # (T, vocab_size) logits
         """ids -> logits (T, vocab). With a cache: only the new ids, like
         Sprint 5's forward_cached (advance the cache after the last layer).
 
@@ -229,7 +276,15 @@ class Llama:
         x @ lm_head.T."""
         raise NotImplementedError("forward (TestModel)")
 
-    def generate(self, ids, n_new, temperature=0.0, top_p=None, seed=None, stop_ids=()):
+    def generate(
+        self,
+        ids: Sequence[int],  # prompt token ids
+        n_new: int,
+        temperature: float = 0.0,
+        top_p: Optional[float] = None,
+        seed: Optional[int] = None,
+        stop_ids: Sequence[int] = (),
+    ) -> List[int]:
         """Scaffold: prefill + cached decode with Sprint 5's sample()."""
         sample = sprint("sprint-05-kv-cache").sampling.sample
         rng = np.random.default_rng(seed)

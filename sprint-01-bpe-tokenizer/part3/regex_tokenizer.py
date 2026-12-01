@@ -341,7 +341,7 @@ class RegexBPETokenizer:
             out.extend(ids)
         return out
 
-    def decode(self, token_ids, errors: str = "strict") -> str:
+    def decode(self, token_ids: list[int], errors: str = "strict") -> str:
         """Token ids -> text. errors="replace" for model output, which can
         stop mid-way through a multi-byte character."""
         table = self.token_bytes

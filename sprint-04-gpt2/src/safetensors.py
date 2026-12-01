@@ -22,6 +22,7 @@ import json
 import struct
 
 import numpy as np
+from typing import Any, Collection, Dict, Optional, Tuple
 
 # safetensors dtype string -> NumPy dtype. BF16 has no NumPy dtype: it's
 # handled separately in load().
@@ -38,7 +39,9 @@ DTYPES = {
 }
 
 
-def read_header(path):
+def read_header(
+    path: str,
+) -> Tuple[Dict[str, Dict[str, Any]], int]:  # header: name -> {"dtype", "shape", "data_offsets"};  data_start = 8 + N
     """Return (header, data_start).
 
     header: the parsed JSON dict WITHOUT the "__metadata__" entry.
@@ -53,14 +56,19 @@ def read_header(path):
     return (header, data_size + 8)
 
 
-def bf16_to_f32(raw_u16):
+def bf16_to_f32(
+    raw_u16: np.ndarray,  # uint16, any shape
+) -> np.ndarray:  # float32, same shape
     """bfloat16 is the top 16 bits of a float32. To widen it: take the
     uint16 values, widen them to uint32, shift left by 16, and reinterpret
     those bits as float32 (.view(np.float32), not .astype)."""
     return (raw_u16.astype(np.uint32) << 16).view(np.float32)
 
 
-def load(path, names=None):
+def load(
+    path: str,
+    names: Optional[Collection[str]] = None,  # None = every tensor
+) -> Dict[str, np.ndarray]:  # name -> array, shaped as in the header
     """Return {name: np.ndarray} for every tensor (or only those in `names`).
 
     For each entry: slice bytes [data_start + begin, data_start + end),
@@ -100,7 +108,12 @@ def load(path, names=None):
 _NP_TO_ST = {np.dtype(v): k for k, v in DTYPES.items()}
 
 
-def save(path, tensors, metadata=None, bf16=()):
+def save(
+    path: str,
+    tensors: Dict[str, np.ndarray],
+    metadata: Optional[Dict[str, str]] = None,
+    bf16: Collection[str] = (),  # names to store as bfloat16
+) -> None:
     """Write {name: array} as .safetensors. Names in `bf16` are stored as
     bfloat16 (truncated, like real BF16 checkpoints)."""
     header, chunks, offset = {}, [], 0

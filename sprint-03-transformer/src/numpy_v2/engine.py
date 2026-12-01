@@ -34,6 +34,7 @@ for every op.
 """
 
 import numpy as np
+from typing import List, Optional, Sequence, Tuple, Union
 
 # Array dtype for every Tensor. float64 by default so the gradcheck tests
 # stay exact; training sets float32 via set_dtype() (≈2x faster BLAS on
@@ -41,21 +42,24 @@ import numpy as np
 DTYPE = np.float64
 
 
-def set_dtype(dtype):
+def set_dtype(dtype: type) -> None:  # e.g. np.float32
     """Set the dtype new Tensors are created with (call before building
     the model)."""
     global DTYPE
     DTYPE = np.dtype(dtype).type
 
 
-def _as_tensor(x):
+def _as_tensor(x: Union["Tensor", np.ndarray, float]) -> "Tensor":
     """Wrap a plain number or array as a leaf Tensor (no parents)."""
     if isinstance(x, Tensor):
         return x
     return Tensor(np.asarray(x, dtype=DTYPE))
 
 
-def _unbroadcast(grad, shape):
+def _unbroadcast(
+    grad: np.ndarray,  # gradient in the broadcast output's shape
+    shape: Tuple[int, ...],  # the input's original shape
+) -> np.ndarray:  # grad summed down to `shape`
     """Sum `grad` down to `shape`, undoing NumPy broadcasting.
 
     grad is the gradient of a broadcast result; shape is the shape of
@@ -71,12 +75,15 @@ def _unbroadcast(grad, shape):
     return grad.reshape(shape)
 
 
-def concat(tensors, axis=0):
+def concat(
+    tensors: Sequence["Tensor"],  # same shape except along `axis`
+    axis: int = 0,
+) -> "Tensor":
     """Join Tensors along `axis` (the array version of list extend)."""
     data = np.concatenate([t.data for t in tensors], axis=axis)
     out = Tensor(data, tuple(tensors), "concat")
 
-    def _backward():
+    def _backward() -> None:  # adds this op's share to the inputs' .grad
         sizes = [t.data.shape[axis] for t in tensors]
         idx = np.cumsum([0] + sizes)
         for t, (a, b) in zip(tensors, zip(idx[:-1], idx[1:])):
@@ -88,7 +95,11 @@ def concat(tensors, axis=0):
     return out
 
 
-def dropout(x, p=0.1, training=True):
+def dropout(
+    x: "Tensor",  # any shape
+    p: float = 0.1,  # fraction zeroed
+    training: bool = True,  # False = identity
+) -> "Tensor":  # same shape
     """Dropout: randomly zero a fraction `p` of the entries, training only.
 
     YOUR IMPLEMENTATION. The contract (see tests/test_numpy_dropout.py):
@@ -112,7 +123,7 @@ def dropout(x, p=0.1, training=True):
     mask = (np.random.rand(*x.data.shape) > p).astype(x.data.dtype)
     out = Tensor(x.data * mask / (1 - p), (x,), "dropout")
 
-    def _backward():
+    def _backward() -> None:  # adds this op's share to the inputs' .grad
         x.grad += out.grad * mask / (1 - p)
 
     out._backward = _backward
@@ -128,7 +139,13 @@ class Tensor:
     exactly as in src/scalar/engine.py.
     """
 
-    def __init__(self, data, _children=(), _op="", label=""):
+    def __init__(
+        self,
+        data: Union[np.ndarray, float, Sequence[float]],
+        _children: Tuple["Tensor", ...] = (),
+        _op: str = "",
+        label: str = "",
+    ) -> None:
         self.data = np.asarray(data, dtype=DTYPE)
         self.grad = np.zeros_like(self.data)
         self._prev = set(_children)
@@ -137,67 +154,67 @@ class Tensor:
         self.label = label
 
     @property
-    def shape(self):
+    def shape(self) -> Tuple[int, ...]:
         return self.data.shape
 
     # ---- binary ops: forward array + parents + local backward rule ----
 
-    def __add__(self, other):
+    def __add__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         other = _as_tensor(other)
         out = Tensor(self.data + other.data, (self, other), "add")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += _unbroadcast(out.grad, self.data.shape)
             other.grad += _unbroadcast(out.grad, other.data.shape)
 
         out._backward = _backward
         return out
 
-    def __radd__(self, other):
+    def __radd__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return self.__add__(other)
 
-    def __mul__(self, other):
+    def __mul__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         other = _as_tensor(other)
         out = Tensor(self.data * other.data, (self, other), "mul")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += _unbroadcast(out.grad * other.data, self.data.shape)
             other.grad += _unbroadcast(out.grad * self.data, other.data.shape)
 
         out._backward = _backward
         return out
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return self.__mul__(other)
 
-    def __neg__(self):
+    def __neg__(self) -> "Tensor":
         out = Tensor(-self.data, (self,), "neg")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += -out.grad
 
         out._backward = _backward
         return out
 
-    def __sub__(self, other):
+    def __sub__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         other = _as_tensor(other)
         out = Tensor(self.data - other.data, (self, other), "sub")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += _unbroadcast(out.grad, self.data.shape)
             other.grad += _unbroadcast(-out.grad, other.data.shape)
 
         out._backward = _backward
         return out
 
-    def __rsub__(self, other):
+    def __rsub__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return _as_tensor(other).__sub__(self)
 
-    def __truediv__(self, other):
+    def __truediv__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         other = _as_tensor(other)
         out = Tensor(self.data / other.data, (self, other), "div")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += _unbroadcast(out.grad / other.data, self.data.shape)
             other.grad += _unbroadcast(
                 -out.grad * self.data / other.data**2, other.data.shape
@@ -206,10 +223,10 @@ class Tensor:
         out._backward = _backward
         return out
 
-    def __rtruediv__(self, other):
+    def __rtruediv__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return _as_tensor(other).__truediv__(self)
 
-    def __matmul__(self, other):
+    def __matmul__(self, other: "Tensor") -> "Tensor":  # (..., m, k) @ (..., k, n) -> (..., m, n)
         """Matrix multiply: (..., m, k) @ (..., k, n) -> (..., m, n).
 
         Leading (batch) axes broadcast like np.matmul. Backward swaps the
@@ -221,7 +238,7 @@ class Tensor:
         other = _as_tensor(other)
         out = Tensor(self.data @ other.data, (self, other), "matmul")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += _unbroadcast(
                 out.grad @ np.swapaxes(other.data, -1, -2), self.data.shape
             )
@@ -232,11 +249,11 @@ class Tensor:
         out._backward = _backward
         return out
 
-    def __pow__(self, other):
+    def __pow__(self, other: float) -> "Tensor":  # plain-number exponent
         # other is a plain number (the transformer uses 2, 3, and 0.5)
         out = Tensor(self.data**other, (self,), "pow")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += other * self.data ** (other - 1) * out.grad
 
         out._backward = _backward
@@ -244,31 +261,31 @@ class Tensor:
 
     # ---- unary ops ----
 
-    def tanh(self):
+    def tanh(self) -> "Tensor":  # same shape
         y = np.tanh(self.data)
         out = Tensor(y, (self,), "tanh")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += (1 - y**2) * out.grad
 
         out._backward = _backward
         return out
 
-    def exp(self):
+    def exp(self) -> "Tensor":  # same shape
         y = np.exp(self.data)
         out = Tensor(y, (self,), "exp")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += y * out.grad
 
         out._backward = _backward
         return out
 
-    def log(self):
+    def log(self) -> "Tensor":  # same shape
         y = np.log(self.data)
         out = Tensor(y, (self,), "log")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += out.grad / self.data
 
         out._backward = _backward
@@ -276,10 +293,10 @@ class Tensor:
 
     # ---- reductions / shape ops ----
 
-    def sum(self, axis=None, keepdims=False):
+    def sum(self, axis: Optional[Union[int, Tuple[int, ...]]] = None, keepdims: bool = False) -> "Tensor":  # None = every element
         out = Tensor(self.data.sum(axis=axis, keepdims=keepdims), (self,), "sum")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             g = out.grad
             if axis is None:
                 self.grad += np.broadcast_to(g, self.data.shape)
@@ -297,7 +314,7 @@ class Tensor:
         out._backward = _backward
         return out
 
-    def mean(self, axis=None, keepdims=False):
+    def mean(self, axis: Optional[Union[int, Tuple[int, ...]]] = None, keepdims: bool = False) -> "Tensor":
         """mean = sum / N, composed from sum and division."""
         if axis is None:
             n = self.data.size
@@ -308,35 +325,35 @@ class Tensor:
                 n *= self.data.shape[a]
         return self.sum(axis=axis, keepdims=keepdims) / n
 
-    def mT(self):
+    def mT(self) -> "Tensor":  # (..., m, n) -> (..., n, m)
         """Swap the last two axes (matrix transpose of each batch item)."""
         axes = list(range(self.data.ndim))
         axes[-1], axes[-2] = axes[-2], axes[-1]
         return self.transpose(*axes)
 
-    def transpose(self, *axes):
+    def transpose(self, *axes: int) -> "Tensor":  # no args = reverse the axes
         """No args: reverse the axes (for 2D this swaps rows and columns)."""
         if not axes:
             axes = tuple(reversed(range(self.data.ndim)))
         out = Tensor(self.data.transpose(*axes), (self,), "transpose")
         inv = tuple(np.argsort(axes))
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += out.grad.transpose(*inv)
 
         out._backward = _backward
         return out
 
-    def reshape(self, *shape):
+    def reshape(self, *shape: int) -> "Tensor":
         out = Tensor(self.data.reshape(*shape), (self,), "reshape")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             self.grad += out.grad.reshape(self.data.shape)
 
         out._backward = _backward
         return out
 
-    def __getitem__(self, key):
+    def __getitem__(self, key) -> "Tensor":  # int, slice, or index array, like NumPy
         """Row lookup, slicing, or fancy indexing.
 
         Backward scatters the output grad back into the parent's shape
@@ -346,7 +363,7 @@ class Tensor:
         """
         out = Tensor(self.data[key], (self,), "getitem")
 
-        def _backward():
+        def _backward() -> None:  # adds this op's share to the inputs' .grad
             g = np.zeros_like(self.data)
             np.add.at(g, key, out.grad)
             self.grad += g
@@ -356,7 +373,7 @@ class Tensor:
 
     # ---- the sweep (mirrors Value.backward) ----
 
-    def backward(self):
+    def backward(self) -> None:  # fills .grad on every Tensor in the graph
         """Reverse-mode differentiation over the graph ending at this node.
 
         Zero every grad in the graph, set this node's grad to ones, then
@@ -388,5 +405,5 @@ class Tensor:
         for node in topo:
             node._backward()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Tensor(shape={self.data.shape})"

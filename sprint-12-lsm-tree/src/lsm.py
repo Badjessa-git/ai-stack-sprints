@@ -37,6 +37,7 @@ import math
 import os
 import struct
 import zlib
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 TOMBSTONE_LEN = 0xFFFFFFFF  # val_len that marks a deletion
 MAGIC = 0x4C534D31  # "LSM1"
@@ -45,14 +46,20 @@ MAGIC = 0x4C534D31  # "LSM1"
 # ---- scaffold: record encoding --------------------------------------------------
 
 
-def encode_record(key, value):
+def encode_record(
+    key: bytes,
+    value: Optional[bytes],  # None = tombstone (a delete)
+) -> bytes:
     """[u32 key_len][u32 val_len, or TOMBSTONE_LEN if value is None][key][value]"""
     if value is None:
         return struct.pack("<II", len(key), TOMBSTONE_LEN) + key
     return struct.pack("<II", len(key), len(value)) + key + value
 
 
-def decode_record(buf, off):
+def decode_record(
+    buf: bytes,
+    off: int,  # where the record starts in buf
+) -> Tuple[bytes, Optional[bytes], int]:  # key, value (None = tombstone), offset of the next record
     """-> (key, value or None, next offset)"""
     klen, vlen = struct.unpack_from("<II", buf, off)
     off += 8
@@ -72,7 +79,13 @@ class BloomFilter:
     never says "no" to a key that was added (no false negatives), and says
     "maybe" to a key that wasn't with probability ~fp_rate."""
 
-    def __init__(self, n, fp_rate=0.01, m=None, k=None):
+    def __init__(
+        self,
+        n: int,  # expected number of keys
+        fp_rate: float = 0.01,
+        m: Optional[int] = None,  # bits (given when loading from a file)
+        k: Optional[int] = None,  # hash functions (given when loading)
+    ) -> None:
         """Size it for n keys at fp_rate:
             m = ceil(-n * ln(fp_rate) / ln(2)**2) bits, rounded UP to a
                 multiple of 8 (at least 8)
@@ -86,16 +99,16 @@ class BloomFilter:
         and every lookup would miss."""
         raise NotImplementedError("BloomFilter.__init__ (TestBloom)")
 
-    def _positions(self, key):
+    def _positions(self, key: bytes) -> List[int]:  # k bit positions in 0..m-1
         """k bit positions by double hashing: h1, h2 = the two little-endian
         u64 halves of hashlib.blake2b(key, digest_size=16).digest();
         position i = (h1 + i * h2) % m."""
         raise NotImplementedError("_positions (TestBloom)")
 
-    def add(self, key):
+    def add(self, key: bytes) -> None:
         raise NotImplementedError("add (TestBloom)")
 
-    def might_contain(self, key):
+    def might_contain(self, key: bytes) -> bool:  # False = definitely absent
         raise NotImplementedError("might_contain (TestBloom)")
 
 
@@ -106,17 +119,17 @@ class WAL:
     """Each entry on disk: [u32 crc32 of payload][u32 payload length][payload],
     payload = encode_record(key, value)."""
 
-    def __init__(self, path, sync=False):
+    def __init__(self, path: str, sync: bool = False) -> None:  # sync: fsync every append
         self.path, self.sync = path, sync
         self.f = open(path, "ab")
 
-    def append(self, key, value):
+    def append(self, key: bytes, value: Optional[bytes]) -> None:
         """Write one entry and flush it (os.fsync too if self.sync: that's
         what makes it survive a power cut, and what makes it slow)."""
         raise NotImplementedError("WAL.append (TestWAL)")
 
     @staticmethod
-    def replay(path):
+    def replay(path: str) -> Iterator[Tuple[bytes, Optional[bytes]]]:
         """Yield (key, value) for every complete, intact entry, in order.
 
         A crash can leave a half-written last entry: if the header or the
@@ -124,11 +137,11 @@ class WAL:
         raise). Everything before it was written whole and is kept."""
         raise NotImplementedError("WAL.replay (TestWAL)")
 
-    def reset(self):
+    def reset(self) -> None:
         self.f.close()
         self.f = open(self.path, "wb")
 
-    def close(self):
+    def close(self) -> None:
         self.f.close()
 
 
@@ -137,7 +150,12 @@ class WAL:
 FOOTER = struct.Struct("<QQQQIII")  # index_off, index_len, bloom_off, bloom_len, n, bloom_k, magic
 
 
-def write_sstable(path, items, index_every=16, fp_rate=0.01):
+def write_sstable(
+    path: str,
+    items: Iterable[Tuple[bytes, Optional[bytes]]],  # (key, value-or-None), keys strictly increasing
+    index_every: int = 16,
+    fp_rate: float = 0.01,  # Bloom filter false-positive rate
+) -> None:
     """Write sorted (key, value-or-None) pairs as one SSTable file:
 
         [data]    every record, encode_record, in key order
@@ -154,7 +172,7 @@ def write_sstable(path, items, index_every=16, fp_rate=0.01):
 
 
 class SSTable:
-    def __init__(self, path):
+    def __init__(self, path: str) -> None:
         """Read the footer (the last FOOTER.size bytes; check MAGIC, else
         ValueError), then load the index into two lists, self.index_keys
         and self.index_offs, and rebuild the Bloom filter
@@ -163,7 +181,7 @@ class SSTable:
         (bytes): fine at this size; real systems read blocks on demand."""
         raise NotImplementedError("SSTable.__init__ (TestSSTable)")
 
-    def get(self, key):
+    def get(self, key: bytes) -> Tuple[bool, Optional[bytes]]:  # (found, value); (True, None) = tombstone
         """Return (found, value). value None with found True = tombstone.
 
         1. bloom says no -> (False, None) without touching the data
@@ -173,7 +191,7 @@ class SSTable:
            that index block"""
         raise NotImplementedError("SSTable.get (TestSSTable)")
 
-    def items(self):
+    def items(self) -> Iterator[Tuple[bytes, Optional[bytes]]]:  # in key order
         """Every (key, value-or-None) in order."""
         off = 0
         while off < len(self.data):
@@ -192,34 +210,40 @@ class LSMStore:
       000001.sst ...
     """
 
-    def __init__(self, path, memtable_bytes=64 * 1024, compact_at=4, sync=False):
+    def __init__(
+        self,
+        path: str,  # a directory
+        memtable_bytes: int = 64 * 1024,  # flush the memtable past this size
+        compact_at: int = 4,  # compact when this many SSTables exist
+        sync: bool = False,
+    ) -> None:
         """Open (or create) the store: read MANIFEST if it exists, open its
         SSTables (oldest first in self.tables), replay wal.log into the
         memtable (self.mem, a dict), then open the WAL for appending.
         Track the memtable's size as the sum of len(key) + len(value or b"")."""
         raise NotImplementedError("LSMStore.__init__ (TestStore, TestRecovery)")
 
-    def _mem_put(self, key, value):
+    def _mem_put(self, key: bytes, value: Optional[bytes]) -> None:
         if key in self.mem:
             self.mem_size -= len(key) + len(self.mem[key] or b"")
         self.mem[key] = value
         self.mem_size += len(key) + len(value or b"")
 
-    def put(self, key, value):
+    def put(self, key: bytes, value: Optional[bytes]) -> None:
         """WAL first, then memtable; flush when mem_size > memtable_bytes."""
         raise NotImplementedError("put (TestStore)")
 
-    def delete(self, key):
+    def delete(self, key: bytes) -> None:
         self.put(key, None)
 
-    def get(self, key):
+    def get(self, key: bytes) -> Optional[bytes]:  # None = missing or deleted
         """Memtable, then SSTables newest to oldest. The first place the key
         is found wins; a tombstone means None. Count stats: "bloom_skips"
         when a table's bloom filter rules the key out, "sstable_reads" when
         a table's data is actually searched."""
         raise NotImplementedError("get (TestStore)")
 
-    def _write_manifest(self):
+    def _write_manifest(self) -> None:
         """Atomically: write MANIFEST.tmp, fsync, os.replace."""
         tmp = os.path.join(self.path, "MANIFEST.tmp")
         with open(tmp, "w") as f:
@@ -228,14 +252,14 @@ class LSMStore:
             os.fsync(f.fileno())
         os.replace(tmp, os.path.join(self.path, "MANIFEST"))
 
-    def _new_table(self, items):
+    def _new_table(self, items: Iterable[Tuple[bytes, Optional[bytes]]]) -> SSTable:
         name = os.path.join(self.path, f"{self.next_id:06d}.sst")
         self.next_id += 1
         write_sstable(name, items)
         self.stats["bytes_written"] += os.path.getsize(name)
         return SSTable(name)
 
-    def flush(self):
+    def flush(self) -> None:
         """Memtable -> a new SSTable (sorted, tombstones included), add it
         to self.tables, write the MANIFEST, THEN reset the WAL and the
         memtable (in that order: if we crash before the manifest is
@@ -243,24 +267,31 @@ class LSMStore:
         len(self.tables) >= compact_at."""
         raise NotImplementedError("flush (TestStore, TestRecovery)")
 
-    def _merged(self, sources):
+    def _merged(
+        self,
+        sources: Sequence[Iterable[Tuple[bytes, Optional[bytes]]]],  # sorted iterators, NEWEST first
+    ) -> Iterator[Tuple[bytes, Optional[bytes]]]:
         """k-way merge of sorted (key, value) iterators given NEWEST FIRST:
         yield each key once, with the newest value (tombstones included).
         heapq.merge over (key, source_index, value) tuples does it: equal
         keys come out newest first; skip the rest."""
         raise NotImplementedError("_merged (TestCompaction, TestScan)")
 
-    def compact(self):
+    def compact(self) -> None:
         """Full compaction: merge every SSTable into ONE (newest value wins),
         dropping tombstones (nothing older is left for them to hide).
         Write the new table and the MANIFEST, then delete the old files."""
         raise NotImplementedError("compact (TestCompaction)")
 
-    def scan(self, lo=None, hi=None):
+    def scan(
+        self,
+        lo: Optional[bytes] = None,  # inclusive; None = from the start
+        hi: Optional[bytes] = None,  # exclusive; None = to the end
+    ) -> Iterator[Tuple[bytes, bytes]]:  # live (key, value) pairs in key order
         """Yield (key, value) with lo <= key < hi (None = unbounded), in key
         order, newest value per key, tombstones hidden. Merge the memtable
         (sorted) and every SSTable, newest first."""
         raise NotImplementedError("scan (TestScan)")
 
-    def close(self):
+    def close(self) -> None:
         self.wal.close()

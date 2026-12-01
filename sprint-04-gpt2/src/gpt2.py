@@ -12,7 +12,9 @@ This is your Sprint 3 transformer, with three changes:
 - **Real scale.** 124M parameters, 12 layers, 12 heads, 768 wide, a
   1,024-token context. Same block, repeated 12 times.
 
-Shapes below: T = sequence length, C = n_embd, H = n_head, D = C // H.
+Shapes below: T = sequence length, C = n_embd, H = n_head, D = C // H,
+V = vocab_size (50257). The comment after each argument is its shape.
+All arrays are np.ndarray of float32 unless a comment says otherwise.
 Everything works on ONE sequence, x of shape (T, C). Batching comes in
 Sprint 7.
 
@@ -29,6 +31,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
+from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -45,7 +48,7 @@ class GPT2Config:
     eps: float = 1e-5
 
     @classmethod
-    def from_json(cls, path):
+    def from_json(cls, path: str) -> "GPT2Config":
         c = json.load(open(path))
         return cls(
             vocab_size=c["vocab_size"],
@@ -60,7 +63,12 @@ class GPT2Config:
 # ---- the ops --------------------------------------------------------------
 
 
-def layer_norm(x, w, b, eps=1e-5):
+def layer_norm(
+    x: np.ndarray,  # (T, C)   any (..., C) works: each row on its own
+    w: np.ndarray,  # (C,)     scale, e.g. p["h.0.ln_1.weight"]
+    b: np.ndarray,  # (C,)     shift, e.g. p["h.0.ln_1.bias"]
+    eps: float = 1e-5,
+) -> np.ndarray:  # (T, C)
     """Normalize each row of x to mean 0, variance 1 over the last axis, then
     scale by w and shift by b. Variance is the plain mean of squared
     deviations (np.var's default), and eps goes inside the square root."""
@@ -71,7 +79,9 @@ def layer_norm(x, w, b, eps=1e-5):
     return out * w + b
 
 
-def gelu(x):
+def gelu(
+    x: np.ndarray,  # any shape, e.g. (T, 4C); applied to each number on its own
+) -> np.ndarray:  # same shape as x
     """GPT-2's GELU is the tanh approximation:
         0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x**3)))
     Compute the constant with math, not np (see attention's note on
@@ -79,7 +89,10 @@ def gelu(x):
     return 0.5 * x * (1 + np.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
 
 
-def softmax(x, axis=-1):
+def softmax(
+    x: np.ndarray,  # any shape, e.g. scores (H, T, T)
+    axis: int = -1,  # the axis that sums to 1 afterwards
+) -> np.ndarray:  # same shape as x
     """Stable softmax: subtract the max along `axis` before exp."""
     m = x.max(axis=axis, keepdims=True)
     e = np.exp(x - m)
@@ -87,7 +100,14 @@ def softmax(x, axis=-1):
     return e / s
 
 
-def attention(x, w_qkv, b_qkv, w_out, b_out, n_head):
+def attention(
+    x: np.ndarray,  # (T, C)    the layer-normed input, one row per token
+    w_qkv: np.ndarray,  # (C, 3C)   q, k, v weights side by side: c_attn.weight
+    b_qkv: np.ndarray,  # (3C,)     c_attn.bias
+    w_out: np.ndarray,  # (C, C)    c_proj.weight
+    b_out: np.ndarray,  # (C,)      c_proj.bias
+    n_head: int,  # H (12)
+) -> np.ndarray:  # (T, C)
     """Causal multi-head self-attention. x: (T, C) -> (T, C).
 
     1. qkv = x @ w_qkv + b_qkv                 (T, 3C)
@@ -130,12 +150,24 @@ def attention(x, w_qkv, b_qkv, w_out, b_out, n_head):
     return out @ w_out + b_out  # (T, C) @ (C, C) -> (T, C)
 
 
-def mlp(x, w_fc, b_fc, w_proj, b_proj):
+def mlp(
+    x: np.ndarray,  # (T, C)
+    w_fc: np.ndarray,  # (C, 4C)   mlp.c_fc.weight
+    b_fc: np.ndarray,  # (4C,)     mlp.c_fc.bias
+    w_proj: np.ndarray,  # (4C, C)   mlp.c_proj.weight
+    b_proj: np.ndarray,  # (C,)      mlp.c_proj.bias
+) -> np.ndarray:  # (T, C)
     """Feed-forward: (T, C) -> (T, 4C) -> gelu -> (T, C)."""
     return gelu(x @ w_fc + b_fc) @ w_proj + b_proj
 
 
-def block(x, p, i, n_head, eps=1e-5):
+def block(
+    x: np.ndarray,  # (T, C)    the residual stream
+    p: Dict[str, np.ndarray],  # all weights by name: "h.{i}.ln_1.weight" -> (C,), ...
+    i: int,  # which block, 0 .. n_layer-1
+    n_head: int,  # H (12)
+    eps: float = 1e-5,
+) -> np.ndarray:  # (T, C)
     """Transformer block i, pre-norm, two residual adds (Sprint 3 Step 4):
         x = x + attention(layer_norm(x, ln_1))
         x = x + mlp(layer_norm(x, ln_2))
@@ -171,7 +203,9 @@ def block(x, p, i, n_head, eps=1e-5):
 # ---- weights --------------------------------------------------------------
 
 
-def expected_shapes(cfg):
+def expected_shapes(
+    cfg: GPT2Config,
+) -> Dict[str, Tuple[int, ...]]:  # name -> shape, e.g. "wte.weight" -> (V, C)
     """Every parameter GPT-2 needs, by name, with its shape."""
     C, V = cfg.n_embd, cfg.vocab_size
     shapes = {
@@ -201,7 +235,10 @@ def expected_shapes(cfg):
     return shapes
 
 
-def map_hf_names(tensors, cfg):
+def map_hf_names(
+    tensors: Dict[str, np.ndarray],  # raw safetensors names: "h.0.attn.c_attn.weight" (C, 3C), ...
+    cfg: GPT2Config,
+) -> Dict[str, np.ndarray]:  # our names -> float32 arrays, shapes as expected_shapes(cfg)
     """Turn the raw tensors from Hugging Face's model.safetensors into the
     params dict this file uses. Return {name: float32 array}.
 
@@ -254,7 +291,11 @@ def map_hf_names(tensors, cfg):
     return {name: np.asarray(arr, dtype=np.float32) for name, arr in params.items()}
 
 
-def random_params(cfg, seed=0, scale=0.02):
+def random_params(
+    cfg: GPT2Config,
+    seed: int = 0,
+    scale: float = 0.02,
+) -> Dict[str, np.ndarray]:  # same names and shapes as expected_shapes(cfg)
     """Small random weights with the right names and shapes (for tests)."""
     rng = np.random.default_rng(seed)
     p = {}
@@ -272,18 +313,25 @@ def random_params(cfg, seed=0, scale=0.02):
 
 
 class GPT2:
-    def __init__(self, cfg, params):
+    def __init__(
+        self,
+        cfg: GPT2Config,
+        params: Dict[str, np.ndarray],  # from map_hf_names; stored as self.p
+    ) -> None:
         self.cfg = cfg
         self.p = params
 
     @classmethod
-    def from_dir(cls, path):
+    def from_dir(cls, path: str) -> "GPT2":  # path: folder with config.json + model.safetensors
         """Load data/gpt2/ (config.json + model.safetensors)."""
         cfg = GPT2Config.from_json(os.path.join(path, "config.json"))
         tensors = load_safetensors(os.path.join(path, "model.safetensors"))
         return cls(cfg, map_hf_names(tensors, cfg))
 
-    def forward(self, ids):
+    def forward(
+        self,
+        ids: Sequence[int],  # (T,)  token ids, T <= n_ctx
+    ) -> np.ndarray:  # (T, V)  logits: one score per vocab token, per position
         """ids: list/array of T token ids (T <= n_ctx) -> logits (T, V).
 
         x = wte[ids] + wpe[0..T-1]; every block in order; final layer_norm
@@ -312,7 +360,11 @@ class GPT2:
         #    (T, C) @ (C, V) -> (T, V): one score per vocab token, per position.
         return x @ p["wte.weight"].T
 
-    def generate_greedy(self, ids, n_new):
+    def generate_greedy(
+        self,
+        ids: Sequence[int],  # the prompt's token ids
+        n_new: int,  # how many tokens to add
+    ) -> List[int]:  # prompt + n_new new ids
         """Scaffold: the slow way, a full forward pass per new token.
         Sprint 5 replaces this with a KV cache."""
         ids = list(ids)

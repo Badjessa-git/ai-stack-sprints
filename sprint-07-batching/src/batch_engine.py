@@ -36,12 +36,17 @@ import numpy as np
 
 from .deps import sprint
 from .paged_kv import OutOfBlocks, PagedKVCache, SequenceView
+from typing import Iterator, List, Optional, Tuple
 
 g4 = sprint("sprint-04-gpt2").gpt2
 s5 = sprint("sprint-05-kv-cache")
 
 
-def batched_decode(model, tokens, views):
+def batched_decode(
+    model: "GPT2",  # Sprint 4 model: model.p, model.cfg
+    tokens: List[int],  # (B,)  each sequence's newest token
+    views: List[SequenceView],  # B views, same order as tokens
+) -> np.ndarray:  # (B, V)  one row of logits per sequence
     """tokens: B ints (each sequence's newest token). views: B
     SequenceViews (same order). Returns logits (B, V) and advances every
     view by 1.
@@ -72,13 +77,21 @@ class Seq:
     view: SequenceView = None
 
     @property
-    def generated(self):
+    def generated(self) -> int:  # tokens made so far (ids minus prompt)
         return len(self.ids) - self.prompt_len
 
 
 class BatchingEngine:
-    def __init__(self, model, tokenizer, max_batch=8, num_blocks=None, block_size=16,
-                 name="gpt2", start=True):
+    def __init__(
+        self,
+        model: "GPT2",
+        tokenizer: "GPT2Tokenizer",
+        max_batch: int = 8,  # most sequences decoding at once
+        num_blocks: Optional[int] = None,  # default: room for max_batch full contexts
+        block_size: int = 16,
+        name: str = "gpt2",
+        start: bool = True,  # start the engine thread (tests pass False and call step())
+    ) -> None:
         self.model, self.tok, self.name = model, tokenizer, name
         self.eot_id = tokenizer.eot_id
         self.max_batch = max_batch
@@ -97,13 +110,17 @@ class BatchingEngine:
 
     # ---- the Sprint 6 engine interface ----------------------------------
 
-    def encode(self, text):
+    def encode(self, text: str) -> List[int]:
         return self.tok.encode(text)
 
-    def token_bytes(self, i):
+    def token_bytes(self, i: int) -> bytes:
         return self.tok.token_bytes(i)
 
-    def generate(self, ids, req):
+    def generate(
+        self,
+        ids: List[int],  # prompt token ids
+        req: "CompletionRequest",  # Sprint 6's request: max_tokens, temperature, top_p, seed, ...
+    ) -> Iterator[int]:  # yields new token ids
         """Queue the request; yield its tokens as the engine thread makes
         them. Safe to call from many threads at once."""
         room = self.model.cfg.n_ctx - len(ids)
@@ -122,12 +139,12 @@ class BatchingEngine:
                 return
             yield tok
 
-    def close(self):
+    def close(self) -> None:
         with self._cv:
             self._stop = True
             self._cv.notify()
 
-    def _loop(self):
+    def _loop(self) -> None:
         while True:
             with self._cv:
                 while not (self.waiting or self.running or self._stop):
@@ -138,23 +155,27 @@ class BatchingEngine:
 
     # ---- helpers for step() -----------------------------------------------
 
-    def _sample(self, seq, logits):
+    def _sample(
+        self,
+        seq: Seq,
+        logits: np.ndarray,  # (V,)  one row
+    ) -> int:
         r = seq.req
         return s5.sampling.sample(logits, r.temperature, r.top_k,
                                   r.top_p if r.top_p < 1.0 else None, seq.rng)
 
-    def _emit(self, seq, tok):
+    def _emit(self, seq: Seq, tok: int) -> bool:  # True = sequence is done
         """Record and send one token. Returns True if the sequence is done."""
         seq.ids.append(tok)
         seq.out.put(tok)
         return tok == self.eot_id or seq.generated >= seq.max_new
 
-    def _finish(self, seq):
+    def _finish(self, seq: Seq) -> None:
         self.cache.free_sequence(seq.id)
         seq.view = None
         seq.out.put(None)
 
-    def _preempt(self, seq):
+    def _preempt(self, seq: Seq) -> None:
         """Free its memory; back to the FRONT of the queue, keeping its
         tokens so far. Re-admission prefills seq.ids (prompt + generated)."""
         self.cache.free_sequence(seq.id)
@@ -166,7 +187,7 @@ class BatchingEngine:
 
     # ---- the scheduler ----------------------------------------------------
 
-    def step(self):
+    def step(self) -> None:
         """One scheduling round.
 
         1. Admit: while len(self.running) < max_batch and something is

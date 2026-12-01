@@ -28,6 +28,7 @@ import json
 import re
 
 from .deps import sprint
+from typing import List
 
 _t4 = sprint("sprint-04-gpt2").gpt2_tokenizer
 DIGIT = re.compile(r"\d")
@@ -35,14 +36,14 @@ DIGIT = re.compile(r"\d")
 
 class HFTokenizer(_t4.GPT2Tokenizer):
     @classmethod
-    def from_tokenizer_json(cls, path):
+    def from_tokenizer_json(cls, path: str) -> "HFTokenizer":  # path: tokenizer.json
         """Read model.vocab, model.merges (strings "a b" OR lists ["a", "b"])
         and added_tokens (merge them into the vocab: id -> content).
         Return cls(vocab, merges) with self.eot_id set to the id of
         "<|endoftext|>" (0 for SmolLM)."""
         raise NotImplementedError("from_tokenizer_json (TestHFTokenizer)")
 
-    def pre_tokenize(self, text):
+    def pre_tokenize(self, text: str) -> List[str]:  # chunks; "".join(chunks) == text
         """Digits first, then the GPT-2 split: return the list of chunks.
 
         1. split text into pieces where every single digit is its own
@@ -52,7 +53,7 @@ class HFTokenizer(_t4.GPT2Tokenizer):
            they are."""
         raise NotImplementedError("pre_tokenize (TestHFTokenizer)")
 
-    def encode(self, text):
+    def encode(self, text: str) -> List[int]:
         out = []
         for chunk in self.pre_tokenize(text):
             ids = self._cache.get(chunk)

@@ -11,25 +11,30 @@ import numpy as np
 from .deps import smollm_dir, sprint
 from .hf_tokenizer import HFTokenizer
 from .llama import Llama
+from typing import Iterator, List, Optional
 
 
 class SmolLMEngine:
     name = "smollm-135m"
 
-    def __init__(self, path=None):
+    def __init__(self, path: Optional[str] = None) -> None:
         d = path or smollm_dir()
         self.tok = HFTokenizer.from_tokenizer_json(os.path.join(d, "tokenizer.json"))
         self.model = Llama.from_dir(d)
         self.eot_id = self.tok.eot_id
         self._sample = sprint("sprint-05-kv-cache").sampling.sample
 
-    def encode(self, text):
+    def encode(self, text: str) -> List[int]:
         return self.tok.encode(text)
 
-    def token_bytes(self, i):
+    def token_bytes(self, i: int) -> bytes:
         return self.tok.token_bytes(i)
 
-    def generate(self, ids, req):
+    def generate(
+        self,
+        ids: List[int],
+        req: "CompletionRequest",  # Sprint 6's request
+    ) -> Iterator[int]:
         room = self.model.cfg.max_pos - len(ids)
         n = min(req.max_tokens, room)
         if n <= 0 or not ids:

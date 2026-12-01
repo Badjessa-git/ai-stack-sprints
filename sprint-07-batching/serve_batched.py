@@ -22,20 +22,25 @@ from src.deps import gpt2_dir, sprint  # noqa: E402
 
 
 class NoLock:
-    def __enter__(self):
+    def __enter__(self) -> None:
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *a) -> None:
         return False
 
 
-def make_batched_server(engine, host="127.0.0.1", port=8000, verbose=False):
+def make_batched_server(
+    engine: BatchingEngine,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    verbose: bool = False,
+):  # -> Sprint 6's ThreadingHTTPServer
     server = sprint("sprint-06-inference-server").server.make_server(engine, host, port, verbose)
     server.lock = NoLock()
     return server
 
 
-def load_engine(max_batch):
+def load_engine(max_batch: int) -> BatchingEngine:
     s4 = sprint("sprint-04-gpt2")
     d = gpt2_dir()
     tok = s4.gpt2_tokenizer.GPT2Tokenizer.from_files(os.path.join(d, "vocab.json"), os.path.join(d, "merges.txt"))

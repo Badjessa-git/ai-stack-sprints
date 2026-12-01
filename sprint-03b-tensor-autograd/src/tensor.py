@@ -35,9 +35,13 @@ Then TestAcceptance: attention and a 2-layer MLP, gradient-checked.
 """
 
 import numpy as np
+from typing import Optional, Sequence, Tuple, Union
 
 
-def unbroadcast(grad, shape):
+def unbroadcast(
+    grad: np.ndarray,  # the gradient, in the BROADCAST output's shape
+    shape: Tuple[int, ...],  # the input's original shape
+) -> np.ndarray:  # grad summed down to `shape`
     """Sum `grad` down to `shape`, undoing NumPy broadcasting.
 
     When NumPy broadcasts an input of `shape` up to `grad.shape`, it does
@@ -55,12 +59,17 @@ def unbroadcast(grad, shape):
     raise NotImplementedError("unbroadcast (TestUnbroadcast)")
 
 
-def _t(x):
+def _t(x: Union["Tensor", np.ndarray, float]) -> "Tensor":  # wrap plain numbers/arrays as a Tensor
     return x if isinstance(x, Tensor) else Tensor(x)
 
 
 class Tensor:
-    def __init__(self, data, _children=(), _op=""):
+    def __init__(
+        self,
+        data: Union[np.ndarray, float, Sequence[float]],  # stored as a float array
+        _children: Tuple["Tensor", ...] = (),
+        _op: str = "",
+    ) -> None:
         self.data = np.asarray(data, dtype=np.float64)
         self.grad = np.zeros_like(self.data)
         self._backward = lambda: None
@@ -68,20 +77,20 @@ class Tensor:
         self._op = _op
 
     @property
-    def shape(self):
+    def shape(self) -> Tuple[int, ...]:
         return self.data.shape
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Tensor(shape={self.shape}, op={self._op!r})"
 
     # ---- elementwise --------------------------------------------------
 
-    def __add__(self, other):
+    def __add__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         # The worked example. Every binary op follows this shape.
         other = _t(other)
         out = Tensor(self.data + other.data, (self, other), "+")
 
-        def _backward():
+        def _backward() -> None:
             # d(a + b)/da = 1, so a's grad is out.grad, summed over any
             # axes a was broadcast along. Same for b.
             self.grad += unbroadcast(out.grad, self.shape)
@@ -90,60 +99,60 @@ class Tensor:
         out._backward = _backward
         return out
 
-    def __mul__(self, other):
+    def __mul__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         """d(a*b)/da = b, d(a*b)/db = a. Don't forget unbroadcast."""
         other = _t(other)
         out = Tensor(self.data * other.data, (self, other), "*")
         raise NotImplementedError("__mul__ backward (TestElementwise)")
         return out
 
-    def __pow__(self, k):
+    def __pow__(self, k: float) -> "Tensor":  # plain-number exponent
         """x ** k for a plain-number exponent k. d/dx = k * x**(k-1)."""
         assert isinstance(k, (int, float)), "only plain-number exponents"
         out = Tensor(self.data**k, (self,), f"**{k}")
         raise NotImplementedError("__pow__ backward (TestElementwise)")
         return out
 
-    def __neg__(self):
+    def __neg__(self) -> "Tensor":
         return self * -1.0
 
-    def __sub__(self, other):
+    def __sub__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return self + (-_t(other))
 
-    def __truediv__(self, other):
+    def __truediv__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return self * _t(other) ** -1
 
-    def __radd__(self, other):
+    def __radd__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return self + other
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return self * other
 
-    def __rsub__(self, other):
+    def __rsub__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return _t(other) - self
 
-    def __rtruediv__(self, other):
+    def __rtruediv__(self, other: Union["Tensor", np.ndarray, float]) -> "Tensor":  # broadcasts like NumPy
         return _t(other) / self
 
-    def exp(self):
+    def exp(self) -> "Tensor":  # same shape
         """d/dx e^x = e^x (reuse out.data)."""
         out = Tensor(np.exp(self.data), (self,), "exp")
         raise NotImplementedError("exp backward (TestElementwise)")
         return out
 
-    def log(self):
+    def log(self) -> "Tensor":  # same shape
         """d/dx ln x = 1/x."""
         out = Tensor(np.log(self.data), (self,), "log")
         raise NotImplementedError("log backward (TestElementwise)")
         return out
 
-    def tanh(self):
+    def tanh(self) -> "Tensor":  # same shape
         """d/dx tanh x = 1 - tanh(x)^2."""
         out = Tensor(np.tanh(self.data), (self,), "tanh")
         raise NotImplementedError("tanh backward (TestElementwise)")
         return out
 
-    def relu(self):
+    def relu(self) -> "Tensor":  # same shape
         """Gradient 1 where x > 0, else 0."""
         out = Tensor(np.maximum(self.data, 0), (self,), "relu")
         raise NotImplementedError("relu backward (TestElementwise)")
@@ -151,7 +160,11 @@ class Tensor:
 
     # ---- reductions ---------------------------------------------------
 
-    def sum(self, axis=None, keepdims=False):
+    def sum(
+        self,
+        axis: Optional[Union[int, Tuple[int, ...]]] = None,  # None = every element
+        keepdims: bool = False,
+    ) -> "Tensor":  # e.g. (B, T, C) sum(axis=-1) -> (B, T)
         """Every input element contributed once to its sum, so its grad is
         the out.grad of the sum it went into. If keepdims was False, put the
         summed axes back first (np.expand_dims), then np.broadcast_to the
@@ -160,7 +173,11 @@ class Tensor:
         raise NotImplementedError("sum backward (TestReductions)")
         return out
 
-    def mean(self, axis=None, keepdims=False):
+    def mean(
+        self,
+        axis: Optional[Union[int, Tuple[int, ...]]] = None,
+        keepdims: bool = False,
+    ) -> "Tensor":
         n = self.data.size if axis is None else np.prod(
             [self.shape[a] for a in ((axis,) if isinstance(axis, int) else axis)]
         )
@@ -168,13 +185,13 @@ class Tensor:
 
     # ---- shape --------------------------------------------------------
 
-    def reshape(self, *shape):
+    def reshape(self, *shape: int) -> "Tensor":  # same number of elements
         """The gradient has the input's shape: reshape it back."""
         out = Tensor(self.data.reshape(*shape), (self,), "reshape")
         raise NotImplementedError("reshape backward (TestShape)")
         return out
 
-    def transpose(self, *axes):
+    def transpose(self, *axes: int) -> "Tensor":  # e.g. (B, T, H, D).transpose(0, 2, 1, 3) -> (B, H, T, D)
         """Permute axes (like np.transpose). The backward permutes back:
         np.argsort(axes) is the inverse permutation."""
         axes = axes or tuple(reversed(range(self.data.ndim)))
@@ -182,7 +199,7 @@ class Tensor:
         raise NotImplementedError("transpose backward (TestShape)")
         return out
 
-    def swap_last(self):
+    def swap_last(self) -> "Tensor":  # (..., n, m) -> (..., m, n)
         """Swap the last two axes: the batched matrix transpose."""
         axes = list(range(self.data.ndim))
         axes[-1], axes[-2] = axes[-2], axes[-1]
@@ -190,7 +207,7 @@ class Tensor:
 
     # ---- matmul -------------------------------------------------------
 
-    def __matmul__(self, other):
+    def __matmul__(self, other: "Tensor") -> "Tensor":  # (..., n, k) @ (..., k, m) -> (..., n, m)
         """Batched matrix multiply: (..., n, k) @ (..., k, m) -> (..., n, m).
         Both inputs need at least 2 axes. Batch axes broadcast like any
         other NumPy op.
@@ -206,7 +223,7 @@ class Tensor:
 
     # ---- softmax ------------------------------------------------------
 
-    def softmax(self, axis=-1):
+    def softmax(self, axis: int = -1) -> "Tensor":  # same shape; sums to 1 along axis
         """Softmax along `axis`, as ONE op with a hand-derived backward
         (not built from exp/sum/div: that works but stores 3 graphs).
 
@@ -218,14 +235,17 @@ class Tensor:
 
     # ---- autograd -----------------------------------------------------
 
-    def backward(self):
+    def backward(self) -> None:  # fills .grad on every Tensor in the graph
         """Sprint 2's backward, unchanged in spirit: build a topological
         order with a visited set, set this tensor's grad to ones, then call
         _backward on every node in reverse order."""
         raise NotImplementedError("backward (TestBackward)")
 
 
-def cross_entropy(logits, targets):
+def cross_entropy(
+    logits: "Tensor",  # (N, C)
+    targets: Union[np.ndarray, Sequence[int]],  # (N,) ints in 0..C-1
+) -> "Tensor":  # scalar: mean loss
     """Mean cross-entropy of `logits` (N, C) against integer `targets` (N,),
     as ONE op.
 

@@ -13,13 +13,14 @@ import random
 import numpy as np
 
 from src.numpy_v2.engine import Tensor
+from typing import List
 
 
 class Module:
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return []
 
-    def zero_grad(self):
+    def zero_grad(self) -> None:
         for p in self.parameters():
             p.grad = np.zeros_like(p.data)
 
@@ -33,7 +34,7 @@ class Linear(Module):
     as one matrix multiply over all outputs at once.
     """
 
-    def __init__(self, n_in, n_out):
+    def __init__(self, n_in: int, n_out: int) -> None:  # W: (n_in, n_out), b: (n_out,)
         # U(-1, 1) scaled by 1/sqrt(n_in) (PyTorch's nn.Linear default).
         # Unscaled U(-1, 1) gives outputs with std sqrt(n_in / 3) — 18 at
         # d1024 — which saturates softmax/attention at init and made wide
@@ -49,9 +50,9 @@ class Linear(Module):
         self.weight = Tensor(W)
         self.bias = Tensor(b)
 
-    def __call__(self, x):
+    def __call__(self, x: Tensor) -> Tensor:  # (..., n_in) -> (..., n_out)
         """x: Tensor of shape (..., n_in). Returns Tensor (..., n_out)."""
         return x @ self.weight.transpose() + self.bias
 
-    def parameters(self):
+    def parameters(self) -> List[Tensor]:
         return [self.weight, self.bias]

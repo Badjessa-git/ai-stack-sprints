@@ -67,6 +67,7 @@ from src.numpy.nn import Linear, Module  # noqa: E402
 from src.numpy.transformer import Transformer, softmax  # noqa: E402
 
 import numpy as np  # noqa: E402
+from typing import List, Sequence, Tuple  # noqa: E402
 
 
 class Classifier(Module):
@@ -79,7 +80,12 @@ class Classifier(Module):
     n_plays: number of classes (4 for this sprint).
     """
 
-    def __init__(self, model: Transformer, n_plays, head_scale=0.01):
+    def __init__(
+        self,
+        model: Transformer,  # the pretrained Sprint 3 model
+        n_plays: int,  # number of classes (4)
+        head_scale: float = 0.01,
+    ) -> None:
         """head_scale: multiplies the head's starting weights; the bias
         starts at 0. Linear's own init is uniform(-1, 1), which makes the
         starting logits large (around ±9 at d_model 256): the head starts
@@ -99,7 +105,11 @@ class Classifier(Module):
         self.feat_mean = np.zeros((1, model.d_model))
         self.feat_std = np.ones((1, model.d_model))
 
-    def features(self, idx, training=True):
+    def features(
+        self,
+        idx: List[int],  # (T,) token ids of one quote
+        training: bool = True,
+    ) -> Tensor:  # (1, d_model) pooled hidden state
         """The pooled hidden state of one quote: a (1, d_model) Tensor,
         before standardization. Transformer -> ln_f -> mean over positions.
         """
@@ -111,7 +121,10 @@ class Classifier(Module):
         x = self.model.ln_f(x)
         return Tensor.mean(x, axis=0, keepdims=True)
 
-    def fit_scaler(self, rows):
+    def fit_scaler(
+        self,
+        rows: Sequence[Tuple[List[int], int]],  # (token ids, label) training quotes
+    ) -> None:  # sets self.feat_mean, self.feat_std: (1, d_model) arrays
         """Standardize the head's input: store the mean and spread of the
         pooled features over the TRAINING quotes (never val or test).
 
@@ -135,7 +148,11 @@ class Classifier(Module):
         self.feat_mean = X.mean(axis=0, keepdims=True)
         self.feat_std = X.std(axis=0, keepdims=True) + 1e-6
 
-    def logits(self, idx, training=True):
+    def logits(
+        self,
+        idx: List[int],  # (T,) token ids
+        training: bool = True,
+    ) -> Tensor:  # (n_plays,)
         """Run the quote through the transformer and the head.
 
         idx: list of token ids (the BPE-encoded quote).
@@ -175,7 +192,11 @@ class Classifier(Module):
         logits = self.head(x)
         return logits[-1]
 
-    def loss(self, idx, label):
+    def loss(
+        self,
+        idx: List[int],  # (T,) token ids
+        label: int,  # 0 .. n_plays-1
+    ) -> Tensor:  # scalar
         """Cross-entropy over the play labels. Returns a scalar Tensor.
 
         idx: list of token ids (the BPE-encoded quote).
@@ -192,7 +213,7 @@ class Classifier(Module):
         probs = softmax(logits)
         return -probs[label].log()
 
-    def predict(self, idx):
+    def predict(self, idx: List[int]) -> int:  # best play index
         """The model's single best guess: the play index with the
         highest logit. Returns a plain int. No gradients — this is
         inference, not training, so run it with training=False.
@@ -201,7 +222,10 @@ class Classifier(Module):
         logits = self.logits(idx, training=False)
         return int(np.argmax(logits.data))
 
-    def accuracy(self, examples):
+    def accuracy(
+        self,
+        examples: Sequence[Tuple[List[int], int]],  # (token ids, label) pairs
+    ) -> float:  # 0.0 .. 1.0
         """Fraction of examples predicted correctly. Returns a float.
 
         examples: a list of (idx, label) pairs — idx is a list of
@@ -219,7 +243,7 @@ class Classifier(Module):
                 correct += 1
         return correct / len(examples)
 
-    def parameters(self, freeze_transformer: bool = False):
+    def parameters(self, freeze_transformer: bool = False) -> List[Tensor]:  # head first, then transformer
         """All trainable parameters: the transformer's plus the head's.
 
         The training loop (benchmarks/finetune.py) calls this to get

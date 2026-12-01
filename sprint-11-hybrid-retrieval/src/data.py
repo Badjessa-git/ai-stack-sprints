@@ -12,12 +12,13 @@ keyword search.
 """
 
 import re
+from typing import List, Tuple
 
 TITLE = re.compile(r"^ = ([^=].*?) = $")
 SECTION = re.compile(r"^ = = ([^=].*?) = = $")
 
 
-def clean(text):
+def clean(text: str) -> str:
     """Undo WikiText's tokenization quirks for display and embedding."""
     for a, b in ((" @-@ ", "-"), (" @,@ ", ","), (" @.@ ", "."), (" ,", ","), (" .", "."),
                  (" 's", "'s"), (" ;", ";"), (" :", ":"), ("( ", "("), (" )", ")")):
@@ -25,7 +26,13 @@ def clean(text):
     return text.strip()
 
 
-def load(path, n_articles=500, min_words=30, headings_only=False, skip_articles=0):
+def load(
+    path: str,  # a WikiText file
+    n_articles: int = 500,
+    min_words: int = 30,
+    headings_only: bool = False,
+    skip_articles: int = 0,
+) -> Tuple[List[Tuple[int, str, str]], List[Tuple[str, List[int]]]]:  # docs: (doc_id, title, text);  queries: (text, relevant ids)
     """Return (docs, queries).
 
     docs:    list of (doc_id, article_title, paragraph_text)
@@ -34,7 +41,7 @@ def load(path, n_articles=500, min_words=30, headings_only=False, skip_articles=
     docs, queries = [], []
     article, section, current, seen = None, None, [], 0
 
-    def close_section():
+    def close_section() -> None:
         if article and section and current:
             q = section if headings_only else f"{article} {section}"
             queries.append((q, list(current)))
