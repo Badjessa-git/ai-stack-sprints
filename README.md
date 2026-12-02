@@ -17,8 +17,9 @@ post outline. Each test suite was checked against a full reference
 solution, which is not in the repo. The stubs fail only with
 `NotImplementedError` until you write them.
 
-**Where things stand (2026-12-01):** Sprints 01–06 are written by hand and pass
-their tests (3.5 is optional and not started). Sprint 07 is the next code. The Posts table below
+**Where things stand (2026-12-02):** Sprints 01–07 are written by hand and pass
+their tests (3.5 is optional and not started). Sprint 6.5's code is done and its
+week-long training run is going. Sprint 08 is the next code. The Posts table below
 tracks the articles.
 
 Status key: ✅ done · 🟡 in progress · ▶️ next · ⬜ not started.
@@ -32,9 +33,9 @@ Status key: ✅ done · 🟡 in progress · ▶️ next · ⬜ not started.
 | 04 | [GPT-2 in your code](sprint-04-gpt2/) | safetensors reader, GPT-2 byte table on the Part 3 tokenizer, forward-only GPT-2 | **"Albert Einstein was a great scientist"**, 1.12 bits/byte | ✅ |
 | 05 | [KV cache + sampling](sprint-05-kv-cache/) | KV cache with an offset mask; temperature, top-k, top-p; streaming `generate` | 22× faster at 400 tokens of context (measured: 25.6×, 129 tokens/sec) | ✅ |
 | 06 | [Inference server](sprint-06-inference-server/) | OpenAI-style `/v1/completions`, SSE streaming, UTF-8 and stop strings across tokens | **`curl` your own server running GPT-2** (measured: 191 tokens/sec, 1 client) | ✅ |
-| 6.5 | [Pretraining GPT-2](sprint-06b-pretraining/) *(mini-sprint)* | GPT-2 in PyTorch, gradient accumulation, LR schedule, export to Sprint 4's format | **Your own 124M model, trained from scratch on FineWeb-Edu**, raced against OpenAI's GPT-2 | ▶️ |
-| 07 | [Continuous batching + paged KV](sprint-07-batching/) | Scheduler simulator, block allocator, batched decode, preemption | 4 clients: 55 → 101 tokens/sec | ▶️ |
-| 08 | [Modern architecture](sprint-08-modern-arch/) | RMSNorm, RoPE, SwiGLU, GQA; `tokenizer.json` | **SmolLM-135M served from your code** ("...is Paris.") | ⬜ |
+| 6.5 | [Pretraining GPT-2](sprint-06b-pretraining/) *(mini-sprint)* | GPT-2 in PyTorch, gradient accumulation, LR schedule, export to Sprint 4's format | **Your own 124M model, trained from scratch on FineWeb-Edu**, raced against OpenAI's GPT-2 | 🟡 |
+| 07 | [Continuous batching + paged KV](sprint-07-batching/) | Scheduler simulator, block allocator, batched decode, preemption | 4 clients: 55 → 101 tokens/sec (measured: 124 → 238 tokens/sec, 348 at 8 clients) | ✅ |
+| 08 | [Modern architecture](sprint-08-modern-arch/) | RMSNorm, RoPE, SwiGLU, GQA; `tokenizer.json` | **SmolLM-135M served from your code** ("...is Paris.") | ▶️ |
 | 09 | [Quantization + speed](sprint-09-quantization/) | int8 per-channel, int4 per-group, nibble packing, a decode profiler | Half the size, same text | ⬜ |
 
 ### Posts
@@ -50,6 +51,8 @@ Each post links to its article on [dev.to](https://dev.to/badjessab) once publis
 | 04 | Fine-tuning side quest | pending |
 | 05 | KV cache + sampling | pending |
 | 06 | Inference server | pending |
+| 6.5 | Pretraining GPT-2 | pending |
+| 07 | Continuous batching + paged KV | pending |
 
 Why this order: GPT-2 is the architecture Sprint 03 already built, and its
 tokenizer is the algorithm Sprint 01 Part 3 built. That makes 04 the
