@@ -53,7 +53,10 @@ class MLP(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # (B, T, C) -> (B, T, C)
         """c_fc, then GELU (the tanh version, like Sprint 4), then c_proj.
         F.gelu(h, approximate="tanh")."""
-        raise NotImplementedError
+
+        h = self.c_fc(x)
+        h = F.gelu(h, approximate="tanh")
+        return self.c_proj(h)
 
 
 class CausalSelfAttention(nn.Module):
@@ -78,7 +81,23 @@ class CausalSelfAttention(nn.Module):
         Once the tests pass, steps 4-6 can become one call that runs much
         faster on the GPU: F.scaled_dot_product_attention(q, k, v, is_causal=True).
         The tests pass either way."""
-        raise NotImplementedError
+
+        qkv = self.c_attn(x)
+        B, T, C = x.shape
+        D = C // self.n_head
+        q, k, v = qkv.split(C, dim=2)
+
+        q = q.view(B, T, self.n_head, D).transpose(1, 2)
+        k = k.view(B, T, self.n_head, D).transpose(1, 2)
+        v = v.view(B, T, self.n_head, D).transpose(1, 2)
+
+        scores = q @ k.transpose(-2, -1) / math.sqrt(D)
+        mask = torch.triu(torch.ones(T, T, dtype=torch.bool, device=x.device), 1)
+        scores = scores.masked_fill(mask, -torch.inf)
+        weights = scores.softmax(-1)
+        y = weights @ v
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        return self.c_proj(y)
 
 
 class Block(nn.Module):
@@ -92,7 +111,9 @@ class Block(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # (B, T, C) -> (B, T, C)
         """Pre-norm residual block, exactly Sprint 4's block():
         x = x + attn(ln_1(x)); x = x + mlp(ln_2(x))."""
-        raise NotImplementedError
+        x = x + self.attn(self.ln_1(x))
+        x = x + self.mlp(self.ln_2(x))
+        return x
 
 
 class GPT(nn.Module):
@@ -125,8 +146,12 @@ class GPT(nn.Module):
     def forward(
         self,
         idx: torch.Tensor,  # (B, T) int64 token ids, T <= n_ctx
-        targets: Optional[torch.Tensor] = None,  # (B, T) the next token at each position
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:  # logits (B, T, V), loss (scalar) or None
+        targets: Optional[
+            torch.Tensor
+        ] = None,  # (B, T) the next token at each position
+    ) -> Tuple[
+        torch.Tensor, Optional[torch.Tensor]
+    ]:  # logits (B, T, V), loss (scalar) or None
         """1. x = wte(idx) + wpe(positions 0..T-1)    (B, T, C)
               positions: torch.arange(T, device=idx.device)
         2. every block in self.h
@@ -136,4 +161,16 @@ class GPT(nn.Module):
              F.cross_entropy(logits.view(-1, V).float(), targets.view(-1))
            (.float(): under bfloat16 autocast the logits are bf16, and the
            loss should be computed in float32.)"""
-        raise NotImplementedError
+
+        B, T = idx.shape
+        x = self.wte(idx) + self.wpe(torch.arange(T, device=idx.device))
+
+        for block in self.h:
+            x = block(x)
+
+        logits = self.ln_f(x) @ self.wte.weight.T
+        if targets is None:
+            return logits, None
+        _, _, V = logits.shape
+        loss = F.cross_entropy(logits.view(-1, V).float(), targets.view(-1))
+        return logits, loss

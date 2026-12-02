@@ -27,13 +27,20 @@ class TrainConfig:
 def lr_at(step: int, tc: TrainConfig) -> float:  # step counts from 0
     """Linear warmup, then cosine decay down to min_lr, then flat.
 
-        min_lr = tc.max_lr * tc.min_lr_frac
-        step < warmup_steps:   max_lr * (step + 1) / warmup_steps
-        step >= total_steps:   min_lr
-        otherwise:             progress = (step - warmup) / (total - warmup)   in [0, 1)
-                               min_lr + 0.5 * (1 + cos(pi * progress)) * (max_lr - min_lr)
+    min_lr = tc.max_lr * tc.min_lr_frac
+    step < warmup_steps:   max_lr * (step + 1) / warmup_steps
+    step >= total_steps:   min_lr
+    otherwise:             progress = (step - warmup) / (total - warmup)   in [0, 1)
+                           min_lr + 0.5 * (1 + cos(pi * progress)) * (max_lr - min_lr)
     """
-    raise NotImplementedError
+    min_lr = tc.max_lr * tc.min_lr_frac
+    if step < tc.warmup_steps:
+        return tc.max_lr * (step + 1) / tc.warmup_steps
+    elif step >= tc.total_steps:
+        return min_lr
+    else:
+        progress = (step - tc.warmup_steps) / (tc.total_steps - tc.warmup_steps)
+        return min_lr + 0.5 * (1 + math.cos(math.pi * progress)) * (tc.max_lr - min_lr)
 
 
 def make_optimizer(model: GPT, tc: TrainConfig) -> torch.optim.AdamW:
@@ -51,11 +58,15 @@ def make_optimizer(model: GPT, tc: TrainConfig) -> torch.optim.AdamW:
 def train_step(
     model: GPT,
     opt: torch.optim.Optimizer,
-    micro_batches: List[Tuple[torch.Tensor, torch.Tensor]],  # [(x, y), ...], each (B, T)
+    micro_batches: List[
+        Tuple[torch.Tensor, torch.Tensor]
+    ],  # [(x, y), ...], each (B, T)
     lr: float,  # lr_at(step, tc)
     grad_clip: float,  # tc.grad_clip
     autocast: ContextManager = contextlib.nullcontext(),  # bfloat16 on the GPU
-) -> Tuple[float, float]:  # (loss averaged over the micro-batches, grad norm before clipping)
+) -> Tuple[
+    float, float
+]:  # (loss averaged over the micro-batches, grad norm before clipping)
     """One optimizer step over several micro-batches (gradient accumulation).
 
     A real step is 524,288 tokens, far too many for the GPU at once, so it
@@ -71,4 +82,16 @@ def train_step(
     4. norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
     5. opt.step()
     6. return (mean of the micro-batch losses, float(norm))"""
-    raise NotImplementedError
+    for g in opt.param_groups:
+        g["lr"] = lr
+
+    losses = []
+    opt.zero_grad()
+    for x, y in micro_batches:
+        with autocast:
+            _, loss = model(x, y)
+        (loss / len(micro_batches)).backward()
+        losses.append(loss.item())
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    opt.step()
+    return sum(losses) / len(losses), float(norm)

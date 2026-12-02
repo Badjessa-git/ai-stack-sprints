@@ -3,7 +3,7 @@ PY ?= ../.venv/bin/python
 RUN ?= fineweb-124m
 SHARDS ?= 4
 
-.PHONY: setup test speed data smoke train export bpb
+.PHONY: setup test speed data smoke train export bpb dash
 
 setup:
 	$(PY) -m pip install -q torch tiktoken pyarrow huggingface_hub
@@ -31,6 +31,10 @@ train:
 # runs/$(RUN)/export/ from the latest checkpoint, mid-run is fine
 export:
 	$(PY) benchmarks/export_now.py --run $(RUN)
+
+# live charts of runs/*/train.log at http://127.0.0.1:8100 (read-only, safe mid-run)
+dash:
+	$(PY) benchmarks/dashboard.py --run $(RUN)
 
 # bits/byte vs OpenAI's GPT-2, both run by your Sprint 4 NumPy code
 bpb:
