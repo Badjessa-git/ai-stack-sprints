@@ -74,7 +74,26 @@ make load          # (another terminal) 1, 4, 8 concurrent clients
 
 ## Results
 
-Reference solution, dev Mac, 2 threads.
+### Yours (M4 Pro)
+
+**Real server, 24 tokens per request** (`make load`), 2026-12-02. These were
+measured **while the Sprint 6.5 training run was using the GPU**, so they're
+a bit low. Re-run once it's finished, before the post.
+
+| Clients | TTFT p50 | TTFT max | Latency p50 | Latency max | Tokens/sec |
+|---------|----------|----------|-------------|-------------|------------|
+| 1 | 0.06 s | 0.06 s | 0.27 s | 0.27 s | 124.1 |
+| 4 | 0.05 s | 0.08 s | 0.55 s | 0.55 s | 237.9 |
+| 8 | 0.06 s | 0.11 s | 0.76 s | 0.76 s | 348.1 |
+
+- Throughput: 1.9× at 4 clients and 2.8× at 8. TTFT stays at or below
+  0.11 s. (In Sprint 6, client 4 waited 1.44 s in the reference run.)
+- Open question: 1 client gets 124 tokens/sec here vs **191** in your
+  Sprint 6. Likely causes are paging's per-step gather, losing NumPy's
+  one-row matrix-vector shortcut, and the training run. `make batch-speed`
+  shows whether the decode step itself is slower.
+
+### Reference solution, dev Mac, 2 threads
 
 **One batched decode step, GPT-2 small** (`make batch-speed`):
 

@@ -62,7 +62,53 @@ def batched_decode(
       on all rows at once
     - after the last block, advance every view by 1; ln_f; tied head.
     Keep float32 (math.sqrt: see Sprint 4)."""
-    raise NotImplementedError("batched_decode (TestBatchedDecode)")
+    p, cfg = model.p, model.cfg
+    B, C, H = len(tokens), cfg.n_embd, cfg.n_head
+    D = C // H
+
+    # each row: its token's embedding + ITS OWN position
+    positions = [v.length for v in views]  # (B,)
+    x = p["wte.weight"][tokens] + p["wpe.weight"][positions]  # (B, C)
+
+    for i in range(cfg.n_layer):
+        h = f"h.{i}."
+
+        # --- attention half ---
+        a = g4.layer_norm(x, p[h + "ln_1.weight"], p[h + "ln_1.bias"], cfg.eps)
+        qkv = (
+            a @ p[h + "attn.c_attn.weight"] + p[h + "attn.c_attn.bias"]
+        )  # (B, 3C)  one matmul for all B
+        q = qkv[:, :C].reshape(B, H, D)  # (B, H, D)
+        k = qkv[:, C : 2 * C].reshape(B, H, D)
+        v = qkv[:, 2 * C :].reshape(B, H, D)
+
+        outs = []
+        for b in range(B):  # per sequence: own history
+            k_all, v_all = views[b].update(
+                i, k[b][:, None], v[b][:, None]
+            )  # (H, L_b, D)
+            scores = (
+                q[b][:, None] @ k_all.transpose(0, 2, 1) / math.sqrt(D)
+            )  # (H, 1, L_b)
+            out = g4.softmax(scores, axis=-1) @ v_all  # (H, 1, D)
+            outs.append(out.reshape(C))  # (C,)  heads side by side
+        att = np.stack(outs)  # (B, C)
+        x = x + att @ p[h + "attn.c_proj.weight"] + p[h + "attn.c_proj.bias"]
+
+        # --- MLP half: all B rows at once ---
+        m = g4.layer_norm(x, p[h + "ln_2.weight"], p[h + "ln_2.bias"], cfg.eps)
+        x = x + g4.mlp(
+            m,
+            p[h + "mlp.c_fc.weight"],
+            p[h + "mlp.c_fc.bias"],
+            p[h + "mlp.c_proj.weight"],
+            p[h + "mlp.c_proj.bias"],
+        )
+
+    for view in views:
+        view.advance(1)
+    x = g4.layer_norm(x, p["ln_f.weight"], p["ln_f.bias"], cfg.eps)
+    return x @ p["wte.weight"].T
 
 
 @dataclass
@@ -128,8 +174,15 @@ class BatchingEngine:
             return
         out = queue.Queue()
         with self._cv:
-            seq = Seq(self._next_id, list(ids), len(ids), min(req.max_tokens, room), req, out,
-                      np.random.default_rng(req.seed))
+            seq = Seq(
+                self._next_id,
+                list(ids),
+                len(ids),
+                min(req.max_tokens, room),
+                req,
+                out,
+                np.random.default_rng(req.seed),
+            )
             self._next_id += 1
             self.waiting.append(seq)
             self._cv.notify()
@@ -161,8 +214,9 @@ class BatchingEngine:
         logits: np.ndarray,  # (V,)  one row
     ) -> int:
         r = seq.req
-        return s5.sampling.sample(logits, r.temperature, r.top_k,
-                                  r.top_p if r.top_p < 1.0 else None, seq.rng)
+        return s5.sampling.sample(
+            logits, r.temperature, r.top_k, r.top_p if r.top_p < 1.0 else None, seq.rng
+        )
 
     def _emit(self, seq: Seq, tok: int) -> bool:  # True = sequence is done
         """Record and send one token. Returns True if the sequence is done."""
@@ -215,4 +269,55 @@ class BatchingEngine:
 
         4. stats: "steps" += 1; "max_running" = max(itself, len(running))
            as measured during the decode."""
-        raise NotImplementedError("step (TestEngine, TestPreemption)")
+        n_ctx = self.model.cfg.n_ctx
+
+        # 1. Admit: fill free seats from the front of the line
+        while len(self.running) < self.max_batch:
+            with self._cv:  # generate() appends from other threads
+                if not self.waiting:
+                    break
+                seq = self.waiting.popleft()
+            view = SequenceView(self.cache, seq.id, n_ctx)
+            try:
+                logits = s5.kv_cache.forward_cached(
+                    self.model, seq.ids, view
+                )  # (len(ids), V)
+            except OutOfBlocks:
+                self.cache.free_sequence(seq.id)  # forget the half-made sequence
+                with self._cv:
+                    self.waiting.appendleft(seq)  # first in line next time
+                break  # no memory: stop admitting
+            seq.view = view
+            if self._emit(seq, self._sample(seq, logits[-1])):
+                self._finish(seq)
+            else:
+                self.running.append(seq)
+
+        # 2. Make room: a sequence whose next position starts a new block needs one
+        bs = self.cache.block_size
+        while self.running:
+            need = sum(1 for s in self.running if s.view.length % bs == 0)
+            if self.cache.allocator.num_free >= need:
+                break
+            self._preempt(self.running[-1])  # newest gives way
+
+        # 3. Decode: one batched step for everyone running
+        if self.running:
+            self.stats["max_running"] = max(
+                self.stats["max_running"], len(self.running)
+            )
+            logits = batched_decode(
+                self.model,
+                [s.ids[-1] for s in self.running],  # (B,) newest tokens
+                [s.view for s in self.running],
+            )  # -> (B, V)
+            still_running = []
+            for seq, row in zip(self.running, logits):
+                if self._emit(seq, self._sample(seq, row)):
+                    self._finish(seq)
+                else:
+                    still_running.append(seq)
+            self.running = still_running
+
+        # 4. Stats
+        self.stats["steps"] += 1

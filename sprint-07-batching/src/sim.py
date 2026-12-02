@@ -31,6 +31,7 @@ Order of work (tests/test_sim.py):
 Then make sim: both policies across load levels.
 """
 
+from functools import reduce
 import random
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple, Union
@@ -51,7 +52,9 @@ class Request:
 @dataclass
 class Batch:
     prefill: list = field(default_factory=list)  # requests whose prompt runs this step
-    decode: list = field(default_factory=list)  # requests generating one token this step
+    decode: list = field(
+        default_factory=list
+    )  # requests generating one token this step
 
     def __len__(self) -> int:
         return len(self.prefill) + len(self.decode)
@@ -66,11 +69,16 @@ class CostModel:
 
     base: float = 0.025  # read every weight once
     per_decode: float = 0.0023  # each sequence in the decode batch
-    per_prefill_token: float = 0.0015  # each prompt token being prefilled (~1.1-1.8 ms measured)
+    per_prefill_token: float = (
+        0.0015  # each prompt token being prefilled (~1.1-1.8 ms measured)
+    )
 
     def __call__(self, batch: Batch) -> float:  # seconds this step takes
-        return (self.base + self.per_decode * len(batch.decode)
-                + self.per_prefill_token * sum(r.prompt_len for r in batch.prefill))
+        return (
+            self.base
+            + self.per_decode * len(batch.decode)
+            + self.per_prefill_token * sum(r.prompt_len for r in batch.prefill)
+        )
 
 
 class StaticBatcher:
@@ -93,7 +101,12 @@ class StaticBatcher:
           step is their prefill: Batch(prefill=those).
         - Else: Batch(decode=[running requests not yet finished]).
         (simulate() only calls this when has_work() is true.)"""
-        raise NotImplementedError("StaticBatcher.schedule (TestStatic)")
+        if not self.running:
+            self.running = self.waiting[: self.max_batch]
+            self.waiting = self.waiting[self.max_batch :]
+            return Batch(prefill=self.running)
+        else:
+            return Batch(decode=[r for r in self.running if r.finished is None])
 
     def complete(self, batch: Batch, now: float) -> None:
         """The step finished at time `now`. Every request in the batch made
@@ -101,7 +114,10 @@ class StaticBatcher:
         and set finished = now when generated reaches output_len.
         Then, if every request in self.running is finished, the batch is
         over: empty self.running."""
-        raise NotImplementedError("StaticBatcher.complete (TestStatic)")
+        _advance(batch=batch, now=now)
+        completed = all(r.finished is not None for r in self.running)
+        if completed:
+            self.running = []
 
 
 class ContinuousBatcher:
@@ -121,12 +137,22 @@ class ContinuousBatcher:
         waiting requests as fit (len(running) + new <= max_batch) are
         admitted, in arrival order, and prefilled in this same step.
         Admitted requests move to self.running."""
-        raise NotImplementedError("ContinuousBatcher.schedule (TestContinuous)")
+        # self.running = [r.finished is not None for r in self.running]
+        available_seats = self.max_batch - len(self.running)
+        next_requests = self.waiting[:available_seats]
+        self.waiting = self.waiting[available_seats:]
+        batch = Batch(
+            prefill=next_requests,
+            decode=[r for r in self.running if r.finished is None],
+        )
+        self.running.extend(next_requests)
+        return batch
 
     def complete(self, batch: Batch, now: float) -> None:
         """Same token bookkeeping as StaticBatcher; then drop finished
         requests from self.running right away."""
-        raise NotImplementedError("ContinuousBatcher.complete (TestContinuous)")
+        _advance(batch=batch, now=now)
+        self.running = [r for r in self.running if r.finished is None]
 
 
 def _advance(
@@ -136,7 +162,15 @@ def _advance(
     """Shared token bookkeeping for both policies: every request in the
     batch made one token at time `now` (set first_token if unset, add 1 to
     generated, set finished when generated reaches output_len)."""
-    raise NotImplementedError("_advance (TestStatic)")
+    runs = batch.decode + batch.prefill
+    for run in runs:
+        # First run lets set fist token appropriately
+        if run.first_token is None:
+            run.first_token = now
+
+        run.generated += 1
+        if run.generated == run.output_len:
+            run.finished = now
 
 
 def summarize(
@@ -148,7 +182,25 @@ def summarize(
         latency_p50, latency_p99    finished - arrival
     Percentile: sort the values, take index min(n - 1, int(q * n)) (the
     'nearest rank' rule: no interpolation)."""
-    raise NotImplementedError("summarize (TestSummary)")
+    res = {}
+    total_generated_token = 0
+    for r in requests:
+        total_generated_token += r.generated
+    last_finish = max(requests, key=lambda x: x.finished).finished
+    first_arrival = min(requests, key=lambda y: y.arrival).arrival
+    res["throughput"] = total_generated_token / (last_finish - first_arrival)
+    ttfts = [r.first_token - r.arrival for r in requests]
+    ttfts = sorted(ttfts)
+    n_ttfts = len(ttfts)
+    res["ttft_p50"] = ttfts[min(n_ttfts - 1, int(0.5 * n_ttfts))]
+    res["ttft_p99"] = ttfts[min(n_ttfts - 1, int(0.99 * n_ttfts))]
+
+    latencies = [r.finished - r.arrival for r in requests]
+    latencies = sorted(latencies)
+    n_latencies = len(latencies)
+    res["latency_p50"] = latencies[min(n_latencies - 1, int(0.5 * n_latencies))]
+    res["latency_p99"] = latencies[min(n_latencies - 1, int(0.99 * n_latencies))]
+    return res
 
 
 # ---- scaffold: the event loop and a workload ---------------------------------

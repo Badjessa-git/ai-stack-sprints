@@ -35,20 +35,31 @@ class BlockAllocator:
     def __init__(self, num_blocks: int) -> None:
         """Track which of num_blocks block ids are free. A list used as a
         stack is enough: alloc pops, free pushes."""
-        raise NotImplementedError("BlockAllocator.__init__ (TestAllocator)")
+        self._stack = [i for i in range(num_blocks)]
+        self._allocated = set()
+        self.num_blocks = num_blocks
 
     def alloc(self) -> int:  # a free block id
         """Return a free block id. Raise OutOfBlocks if there is none."""
-        raise NotImplementedError("alloc (TestAllocator)")
+        if not self._stack:
+            raise OutOfBlocks()
+
+        block = self._stack.pop()
+        self._allocated.add(block)
+        return block
 
     def free(self, block: int) -> None:
         """Return a block to the pool. Freeing a block that isn't
         allocated is a bug in the caller: raise ValueError."""
-        raise NotImplementedError("free (TestAllocator)")
+        if not block in self._allocated:
+            raise ValueError(f"block {block} is not allocated")
+
+        self._stack.append(block)
+        self._allocated.remove(block)
 
     @property
     def num_free(self) -> int:
-        raise NotImplementedError("num_free (TestAllocator)")
+        return len(self._stack)
 
 
 class PagedKVCache:
@@ -70,7 +81,9 @@ class PagedKVCache:
         self.lengths = {}  # seq_id -> positions filled
 
     @classmethod
-    def for_model(cls, model: "GPT2", num_blocks: int, block_size: int = 16) -> "PagedKVCache":
+    def for_model(
+        cls, model: "GPT2", num_blocks: int, block_size: int = 16
+    ) -> "PagedKVCache":
         c = model.cfg
         return cls(c.n_layer, c.n_head, c.n_embd // c.n_head, num_blocks, block_size)
 
@@ -89,7 +102,24 @@ class PagedKVCache:
 
         All or nothing: if the allocator runs out partway, give back the
         blocks this call took, then re-raise OutOfBlocks."""
-        raise NotImplementedError("reserve (TestPagedCache)")
+        L = self.lengths[seq_id]
+        M = L + n_new
+        Z = len(self.tables[seq_id])
+
+        block_ids = []
+        while Z * self.block_size < M:
+            try:
+                block_id = self.allocator.alloc()
+                block_ids.append(block_id)
+                Z += 1  # Increment by 1 since we've just added the block id
+            except OutOfBlocks as e:
+                # Free all the blocks if there's not enough room
+                for block_id in block_ids:
+                    self.allocator.free(block_id)
+                raise
+
+        if block_ids:
+            self.tables[seq_id].extend(block_ids)
 
     def update(
         self,
@@ -97,7 +127,9 @@ class PagedKVCache:
         layer: int,
         k_new: np.ndarray,  # (H, T_new, D)
         v_new: np.ndarray,  # (H, T_new, D)
-    ) -> Tuple[np.ndarray, np.ndarray]:  # k_all, v_all: each (H, length + T_new, D), contiguous
+    ) -> Tuple[
+        np.ndarray, np.ndarray
+    ]:  # k_all, v_all: each (H, length + T_new, D), contiguous
         """Sprint 5's KVCache.update, paged. k_new, v_new: (H, T_new, D) for
         positions [length, length + T_new) (blocks already reserved).
         Write each position p into block table[p // bs], slot p % bs, then
@@ -107,14 +139,42 @@ class PagedKVCache:
         Like Sprint 5: don't change the length here (advance does).
         Gathering: self.k[layer, table] is (n_blocks, H, bs, D); move H to
         the front and merge the block and slot axes, then cut to length."""
-        raise NotImplementedError("update (TestPagedCache)")
+
+        table = self.tables[seq_id]
+        length = self.lengths[seq_id]
+        H, T_new, D = k_new.shape
+        bs = self.block_size
+
+        # 1. write: new position i is absolute position length + i
+        for i in range(T_new):
+            pos = length + i
+            block, slot = table[pos // bs], pos % bs
+            self.k[layer, block, :, slot, :] = k_new[:, i, :]
+            self.v[layer, block, :, slot, :] = v_new[:, i, :]
+
+        # 2. gather: this sequence's blocks, in table order
+        n = length + T_new
+        k_all = self.k[layer, table]  # (n_blocks, H, bs, D)
+        k_all = k_all.transpose(1, 0, 2, 3)  # (H, n_blocks, bs, D)
+        k_all = k_all.reshape(H, len(table) * bs, D)  # (H, n_blocks*bs, D)
+        v_all = (
+            self.v[layer, table].transpose(1, 0, 2, 3).reshape(H, len(table) * bs, D)
+        )
+        return (
+            np.ascontiguousarray(k_all[:, :n]),  # (H, length + T_new, D)
+            np.ascontiguousarray(v_all[:, :n]),
+        )
 
     def advance(self, seq_id: int, n: int) -> None:
         self.lengths[seq_id] += n
 
     def free_sequence(self, seq_id: int) -> None:
         """Give back every block of the sequence and forget it."""
-        raise NotImplementedError("free_sequence (TestPagedCache)")
+        for block_id in self.tables[seq_id]:
+            self.allocator.free(block_id)
+
+        del self.tables[seq_id]
+        del self.lengths[seq_id]
 
 
 class SequenceView:
@@ -140,10 +200,20 @@ class SequenceView:
         layer: int,
         k_new: np.ndarray,  # (H, T_new, D)
         v_new: np.ndarray,  # (H, T_new, D)
-    ) -> Tuple[np.ndarray, np.ndarray]:  # each (H, length + T_new, D), like Sprint 5's KVCache
+    ) -> Tuple[
+        np.ndarray, np.ndarray
+    ]:  # each (H, length + T_new, D), like Sprint 5's KVCache
         """Reserve (on layer 0), then delegate to the cache. Raise
         ValueError, like Sprint 5, if length + T_new > max_len."""
-        raise NotImplementedError("SequenceView.update (TestSequenceView)")
+
+        T_new = k_new.shape[1]
+        if layer == 0:
+            if self.length + T_new > self.max_len:
+                raise ValueError(
+                    f"sequence {self.seq_id}: {self.length} + {T_new} positions > max_len {self.max_len}"
+                )
+            self.cache.reserve(self.seq_id, T_new)
+        return self.cache.update(self.seq_id, layer, k_new, v_new)
 
     def advance(self, n: int) -> None:
         self.cache.advance(self.seq_id, n)

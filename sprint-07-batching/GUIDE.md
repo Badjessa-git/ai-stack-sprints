@@ -43,61 +43,167 @@ schedule(now)      -> the Batch to run next
 complete(batch, t) the step ended at time t: update the requests' fields
 ```
 
+### What's going on: the simulator in plain words
+
+Think of the scheduler as the **front desk of a kitchen**, and the model as
+a cook who works in rounds. In each round the cook makes **one token for
+every request on the counter**. A round costs about the same whether the
+counter holds 1 order or 8, because reading the weights is the expensive
+part. That's the whole reason batching pays off.
+
+- `self.waiting` is the line at the door: arrived, not started.
+- `self.running` is the counter: the requests the cook is working on.
+- `schedule(now)` is the desk deciding **what goes on the counter for
+  the next round**. It answers "which requests make a token this round?"
+  It doesn't change any request's fields: nothing has happened yet.
+- `complete(batch, now)` is the round **ending at time `now`**. Every request
+  that was in the round now has one more token, so it updates their fields
+  and clears finished ones off the counter.
+
+`simulate()` (already written) is the clock. One pass of its loop:
+
+```
+1. let in everyone whose arrival time has passed      -> add(req)
+2. if nothing to do, jump the clock to the next arrival
+3. batch = schedule(now)                               the desk decides
+4. now += cost(batch)                                  the round takes time (1 s with UNIT)
+5. complete(batch, now)                                the round's results are recorded
+```
+
+**Prefill vs decode, and why they're separate lists.** A new request
+first has to read its whole prompt: that's **prefill**, and it also
+produces the request's **first** token. Every round after that, the
+request makes one more token from the previous one: that's **decode**.
+The cost model charges them differently: prefill costs per prompt token,
+decode a little per request. As far as your bookkeeping is concerned,
+though, both make exactly one token per round.
+
+**The three timestamps, and what they're for.** They become the numbers
+in `summarize()`:
+- `first_token`: when the user sees something appear. Minus `arrival`,
+  that's **time to first token (TTFT)**, how responsive it feels.
+- `finished`: when the last token arrives. Minus `arrival`, that's the
+  **latency**, how long the whole answer took.
+- `generated`: the token counter, which tells you when it's done
+  (`generated == output_len`).
+
+**The one difference between the two policies** is *when* the desk lets
+the line in and clears the counter:
+- Static: only when the counter is completely empty, so everyone on it
+  has to finish first.
+- Continuous: every round. Finished requests leave right away, and
+  their seats are refilled from the line.
+
 ### `StaticBatcher`: take a batch, run it until ALL of it finishes
 
-```python
-s = StaticBatcher(2)
-for r in [r0, r1, r2]:          # 3 requests, each output_len 2
-    s.add(r)
-b = s.schedule(0)               # nothing running: start a batch of 2
-                                # -> Batch(prefill=[r0, r1], decode=[])
-s.complete(b, 1)                # both made token 1 at t=1
-b = s.schedule(1)               # batch still going
-                                # -> Batch(prefill=[], decode=[r0, r1])
-                                # r2 waits until BOTH r0 and r1 are done
-```
+**Your job:** `schedule(now)` decides who makes a token this round.
+`complete(batch, now)` records that the round happened.
 
-Timeline (`UNIT`, each step 1 s). Two requests at t=0 with output_len 1 and 3:
+**The rules of this policy** (these are what the tests check):
+- A new batch starts only when **no batch is in progress**. It takes up
+  to `max_batch` requests from the line, oldest first.
+- A request is never in the line and in the batch at the same time.
+- A request stays in `self.running` until the **whole** batch is done,
+  even after it finishes itself. That's the seat-holding waste this
+  policy is known for.
+- A finished request never makes another token.
 
-```
-t=0→1  prefill [r0, r1]   both make token 1 -> first_token = 1.0 for both; r0 finished = 1.0
-t=1→2  decode  [r1]       r1 token 2
-t=2→3  decode  [r1]       r1 token 3 -> finished = 3.0
-```
+**Trace it by hand before coding.** `max_batch = 2`, every round takes 1 s,
+and three requests arrive at t=0: r0 (output_len 1), r1 (3) and r2 (2).
+The first rows are filled in. Finish the table:
 
-A request arriving at t=0.5 while a 4-token batch runs has to wait for the
-whole batch: it starts at t=4, so its `first_token` is 5.0.
+| round | line before | batch before | this round runs | after the round |
+|---|---|---|---|---|
+| t=0→1 | r0 r1 r2 | (none) | prefill r0, r1 | r0 done at 1.0, r1 has 1 token |
+| t=1→2 | r2 | r0 (done), r1 | decode r1 | r1 has 2 tokens |
+| t=2→3 | ? | ? | ? | ? |
+| t=3→4 | ? | ? | ? | ? |
+| … | | | | |
 
-**`_advance(batch, now)`** is a stub too: the token bookkeeping both policies
-share. Write it once and call it from both `complete` methods. For every
-request in the batch (prefill and decode):
-- if `first_token` is None, set it to `now`
-- `generated += 1`
-- if `generated == output_len`, set `finished = now`
+When does r2 get its first token, and when does it finish?
 
-`StaticBatcher.complete(batch, now)` = `_advance(batch, now)`, then, if every
-request in `self.running` is finished, empty `self.running`.
+<details><summary>Check your table</summary>
+
+t=2→3 decodes r1, so r1 is done at 3.0 and the whole batch is over.
+t=3→4 starts a new batch: prefill r2, so `first_token = 4.0`. t=4→5
+decodes r2, so `finished = 5.0`. r2 arrived at t=0 and saw nothing for
+4 seconds, because it had to wait behind r1.
+</details>
+
+**Questions to answer before you write it:**
+1. In `schedule`, how can you tell "no batch in progress" from "batch in
+   progress" just by looking at your lists?
+2. When a batch starts, its requests must leave the line. What would happen
+   on a later round if they didn't?
+3. Who goes in `decode`: everyone in `self.running`? Look at round t=1→2 in
+   the table.
+4. In `complete`, how do you check "every request in the batch has
+   finished"? Python has a built-in for "this is true for every item".
+
+### `_advance(batch, now)`: shared bookkeeping
+
+Both policies record a round the same way, so this is written once and
+called from both `complete` methods.
+
+**Your job:** the round just ended at `now`, and every request that was in it
+made exactly one token. Work out what that means for each of the three fields:
+- `generated` counts tokens. What happens to it?
+- `first_token` is when the user first saw output. When should it be set,
+  and how can you tell this is a request's first token?
+- `finished` is when the last token arrived. How do you know this token was
+  the last one?
+
+And one question that's easy to get wrong: **which** requests in the batch made a
+token? Only the ones in `decode`? Think about what a prefill round produces.
 
 ### `ContinuousBatcher`: decide again every step
 
-Each step, everything running decodes, **and** waiting requests join right
-away (prefilled in that same step) as long as there's room.
+**The rules of this policy:**
+- Every round, **every** request in `self.running` makes a token.
+- `self.running` holds only unfinished requests: a request leaves it the
+  moment it finishes.
+- Empty seats are refilled from the line **in the same round**, oldest first,
+  and the batch never grows past `max_batch`.
+- A newcomer's first round is its prefill. A request that was already running
+  decodes.
 
-```python
-c = ContinuousBatcher(2)
-c.add(r0); c.add(r1); c.add(r2)      # output_len 1, 3, 2
-b = c.schedule(0)                    # -> prefill [r0, r1]
-c.complete(b, 1)                     # r0 is done: drop it from running NOW
-b = c.schedule(1)                    # -> decode [r1], prefill [r2]   (r2 took r0's seat)
-```
+**Trace it by hand: the same three requests as the static table.**
 
-Same late-arrival case as above: the request arriving at t=0.5 joins at the
-next step, so its `first_token` is 2.0 instead of 5.0.
+| round | line before | running before | this round runs | after the round |
+|---|---|---|---|---|
+| t=0→1 | r0 r1 r2 | (none) | prefill r0, r1 | r0 done at 1.0 and leaves; r1 has 1 token |
+| t=1→2 | r2 | r1 | ? | ? |
+| t=2→3 | ? | ? | ? | ? |
 
-`ContinuousBatcher.complete(batch, now)` = `_advance(batch, now)`, then drop
-the finished requests from `self.running` right away.
+<details><summary>Check your table</summary>
+
+t=1→2: decode r1, prefill r2 (r2 takes r0's empty seat). Afterwards r1 has
+2 tokens and r2 has 1, so `first_token = 2.0`. t=2→3: decode r1 and r2, and
+both finish at 3.0. Everything is done at t=3 instead of t=5, and r2 waited
+1 second instead of 4.
+</details>
+
+**Questions to answer before you write it:**
+1. How many seats are free this round? What if the line is shorter than
+   that?
+2. A request that joins this round: which list does it belong in? Run your
+   code in your head on round t=1→2. Does r2 end up in `decode` too? If it
+   could, what decides whether it does?
+3. In `complete`, finished requests leave `self.running`. You've met the trap
+   in removing items from a list while looping over that same list. How do
+   you avoid it here?
+
+Test: `tests.test_sim.TestContinuous`. The late-arrival case is the payoff: a
+request arriving at t=0.5 gets its first token at 2.0 here, and at 5.0 with
+static batching.
 
 ### `summarize(requests)`: dict of numbers
+
+**What it does:** turns the timestamps into the scorecard you compare the
+two policies with. Throughput is how much work the server gets done in
+total; TTFT and latency are how it feels to each user. p50 is the typical
+user, and p99 is the unluckiest 1%, often stuck behind a long request.
+Continuous batching's big win shows up in p99.
 
 ```python
 r0: arrival 0.0, generated 2, first_token 1.0, finished 2.0
@@ -134,7 +240,20 @@ p = 6  ->  table[6 // 4] = table[1] = block 2,  slot 6 % 4 = 2
 
 The pool: `self.k`, `self.v`, each `(n_layer, num_blocks, H, block_size, D)`.
 
+**What Part B is doing, in one picture.** It works like a parking garage.
+The pool is the garage with `num_blocks` numbered spaces, and each space
+holds `block_size` tokens' worth of K and V. A sequence doesn't book a
+whole row up front. It takes **one space at a time as it grows**, and its
+block table is its list of space numbers, in order. The spaces don't have
+to be next to each other: the table is what keeps them in order. When the
+sequence finishes, all its spaces go back to the garage.
+
 ### `BlockAllocator`: which block ids are free
+
+**What it does:** the garage attendant. It only tracks **which space numbers
+are free**. It never touches the K/V numbers. `alloc` hands out a free id,
+`free` takes one back, and both refuse mistakes: no spaces left means
+`OutOfBlocks`, and returning a space that isn't checked out is a double free.
 
 ```python
 a = BlockAllocator(3)
@@ -149,6 +268,12 @@ a.free(1); a.free(1)                # second free raises ValueError (double free
 A list used as a stack (`pop` / `append`) plus a set of allocated ids is enough.
 
 ### `PagedKVCache.reserve(seq_id, n_new)`: get enough blocks
+
+**What it does:** "this sequence is about to write `n_new` more positions:
+make sure it has spaces for them." Most calls allocate nothing, because
+the last block still has room. It only allocates when the new positions
+spill past the end of the last block. It runs **before** writing, so a
+full pool is discovered before any data lands in the wrong place.
 
 This makes sure the table can hold positions `[length, length + n_new)`. It
 allocates blocks until `len(table) * block_size >= length + n_new`.
@@ -165,6 +290,14 @@ It's **all or nothing**. If the pool runs out partway, give back the blocks
 this call took, then re-raise `OutOfBlocks`. The table ends up as it was.
 
 ### `PagedKVCache.update(seq_id, layer, k_new, v_new)`: write, then gather
+
+**What it does, in two halves:**
+1. **Write:** put each new position's K and V into its space, found with
+   the `p // bs`, `p % bs` lookup below.
+2. **Gather:** attention needs this sequence's **whole history** as one array
+   in position order. So it reads the sequence's blocks in table order and
+   joins them into `(H, length + T_new, D)`, exactly what Sprint 5's cache
+   returned. Attention never knows the memory was in pieces.
 
 This is Sprint 5's `update`, paged:
 - `k_new`, `v_new` are `(H, T_new, D)` for positions `[length, length + T_new)`.
@@ -189,9 +322,18 @@ Like Sprint 5, `update` does **not** change the length. `advance` does that.
 
 ### `free_sequence(seq_id)`
 
+**What it does:** the sequence is done (finished, or preempted to make
+room), so all its spaces go back to the garage for other sequences.
+
 Free every block in its table, then delete the table and the length entry.
 
 ### `SequenceView`: make one sequence look like Sprint 5's `KVCache`
+
+**What it does:** an adapter. Your Sprint 5 `forward_cached` expects one
+private cache per request. The view **pretends to be** that cache, and
+behind the scenes passes every call to the shared paged pool for one
+`seq_id`, reserving spaces just in time. So prefill reuses your Sprint 5
+code without changing a line.
 
 Sprint 5's `forward_cached(model, ids, cache)` only uses `cache.length`,
 `cache.update(layer, k, v)` and `cache.advance(n)`. A `SequenceView` gives
@@ -216,7 +358,19 @@ len(cache.tables[0])                      # -> 3   (ceil(10 / 4) with block_size
 
 ## Part C: real batching — src/batch_engine.py
 
+**What Part C is doing:** Part A's front desk, running a real model. Part
+A decided *which* requests share a round, and Part B gave each one memory
+that grows as needed. Part C runs the round for real: one decode step that
+makes a token for every running request with **one** pass over the weights.
+
 ### `batched_decode(model, tokens, views)`: one step for B sequences
+
+**What it does:** Sprint 5's one-token decode step for B requests at once.
+The parts that are the same for every request (the matmuls with the
+weights: QKV, `c_proj`, the MLP) run **once on all B rows stacked
+together**. That's the speedup: the weights are read once instead of B
+times. Attention is the one part that has to stay per request: each request
+has its own history, of its own length, in its own view, so it loops over `b`.
 
 **In:** B newest tokens and B views. **Out:** logits `(B, V)`. Every view advances by 1.
 
@@ -245,6 +399,13 @@ The test: 4 prompts of different lengths, each prefilled into its own view.
 `model.forward(prompt)[-1]` (float32, shape `(4, 40)`).
 
 ### `BatchingEngine.step()`: one scheduling round
+
+**What it does:** your `ContinuousBatcher` from Part A, now in charge of
+the real model and real memory. A round is: let new requests in if there's
+room (and memory), make sure everyone has a space for the token they're about
+to write (bumping the newest request if memory is short), run one
+`batched_decode`, then hand out the tokens and clear finished requests.
+Same front desk, plus one new rule: **memory**, not just seats, can be what's full.
 
 The engine thread calls this in a loop. Its docstring gives the 4 steps:
 
