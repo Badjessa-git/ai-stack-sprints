@@ -41,7 +41,18 @@ class HFTokenizer(_t4.GPT2Tokenizer):
         and added_tokens (merge them into the vocab: id -> content).
         Return cls(vocab, merges) with self.eot_id set to the id of
         "<|endoftext|>" (0 for SmolLM)."""
-        raise NotImplementedError("from_tokenizer_json (TestHFTokenizer)")
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+        vocab = dict(j["model"]["vocab"])
+        merges = [
+            tuple(m.split(" ", 1)) if isinstance(m, str) else tuple(m)  # "a b" or ["a", "b"]
+            for m in j["model"]["merges"]
+        ]
+        for t in j.get("added_tokens", []):
+            vocab[t["content"]] = t["id"]  # e.g. "<|endoftext|>" -> 0
+        tok = cls(vocab, merges)
+        tok.eot_id = vocab.get("<|endoftext|>")
+        return tok
 
     def pre_tokenize(self, text: str) -> List[str]:  # chunks; "".join(chunks) == text
         """Digits first, then the GPT-2 split: return the list of chunks.
@@ -51,7 +62,17 @@ class HFTokenizer(_t4.GPT2Tokenizer):
            everything: "".join(pieces) == text)
         2. self._pattern.findall on each non-digit piece; digits stay as
            they are."""
-        raise NotImplementedError("pre_tokenize (TestHFTokenizer)")
+        out = []
+        # the ( ) in the pattern keeps each digit in the result:
+        # "in 1994." -> ["in ", "1", "", "9", "", "9", "", "4", "."]
+        for piece in re.split(r"(\d)", text):
+            if not piece:
+                continue
+            if DIGIT.fullmatch(piece):
+                out.append(piece)  # a digit stays on its own
+            else:
+                out.extend(self._pattern.findall(piece))  # GPT-2's split
+        return out
 
     def encode(self, text: str) -> List[int]:
         out = []

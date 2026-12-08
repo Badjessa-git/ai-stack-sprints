@@ -42,6 +42,10 @@ load_safetensors = _s4.safetensors.load
 softmax = _s4.gpt2.softmax  # yours, from Sprint 4
 
 
+def sigmoid(x):
+    return 1 / (1 + np.exp(-x))
+
+
 @dataclass
 class LlamaConfig:
     vocab_size: int = 49152
@@ -63,11 +67,15 @@ class LlamaConfig:
     def from_json(cls, path: str) -> "LlamaConfig":
         c = json.load(open(path))
         return cls(
-            vocab_size=c["vocab_size"], dim=c["hidden_size"], n_layer=c["num_hidden_layers"],
+            vocab_size=c["vocab_size"],
+            dim=c["hidden_size"],
+            n_layer=c["num_hidden_layers"],
             n_head=c["num_attention_heads"],
             n_kv_head=c.get("num_key_value_heads", c["num_attention_heads"]),
-            hidden=c["intermediate_size"], max_pos=c.get("max_position_embeddings", 2048),
-            eps=c.get("rms_norm_eps", 1e-5), rope_theta=c.get("rope_theta", 10000.0),
+            hidden=c["intermediate_size"],
+            max_pos=c.get("max_position_embeddings", 2048),
+            eps=c.get("rms_norm_eps", 1e-5),
+            rope_theta=c.get("rope_theta", 10000.0),
             tied=c.get("tie_word_embeddings", False),
         )
 
@@ -83,12 +91,12 @@ def rms_norm(
     """x / sqrt(mean(x**2 over the last axis) + eps) * w. No mean is
     subtracted and there is no bias: that's the whole difference from
     LayerNorm."""
-    raise NotImplementedError("rms_norm (TestOps)")
+    return x / ((x**2).mean(axis=-1, keepdims=True) + eps) ** 0.5 * w
 
 
 def silu(x: np.ndarray) -> np.ndarray:  # any shape -> same shape
     """x * sigmoid(x), also called swish."""
-    raise NotImplementedError("silu (TestOps)")
+    return x * sigmoid(x)
 
 
 def swiglu(
@@ -100,7 +108,7 @@ def swiglu(
     """The Llama MLP. Weights are PyTorch layout (out, in):
         (silu(x @ w_gate.T) * (x @ w_up.T)) @ w_down.T
     The gate decides, per hidden unit, how much of `up` gets through."""
-    raise NotImplementedError("swiglu (TestOps)")
+    return (silu(x @ w_gate.T) * (x @ w_up.T)) @ w_down.T
 
 
 def rope_tables(
@@ -118,7 +126,11 @@ def rope_tables(
     (not with i + 1 as in the original RoPE paper). The checkpoint's q/k
     weights were permuted to match it, so using the paper's layout breaks
     the model."""
-    raise NotImplementedError("rope_tables (TestRope)")
+    inv_freq = 1 / theta ** (np.arange(0, head_dim, 2) / head_dim)
+    angles = np.outer(np.arange(max_pos), inv_freq)
+    angles = np.concatenate([angles, angles], -1)
+    cos, sin = np.cos(angles), np.sin(angles)
+    return cos.astype(np.float32), sin.astype(np.float32)
 
 
 def apply_rope(
@@ -135,7 +147,12 @@ def apply_rope(
     Each pair (x_i, x_{i+D/2}) is a 2-D point turned by its angle. The dot
     product of a rotated q at position m with a rotated k at position n
     then depends only on m - n: attention sees relative position for free."""
-    raise NotImplementedError("apply_rope (TestRope)")
+    D = x.shape[2]
+
+    def rotate_half(x):
+        return np.concatenate([-x[..., D // 2 :], x[..., : D // 2]], axis=-1)
+
+    return x * cos[positions] + rotate_half(x) * sin[positions]
 
 
 def repeat_kv(
@@ -145,12 +162,16 @@ def repeat_kv(
     """(KVH, T, D) -> (KVH * n_rep, T, D): each k/v head serves n_rep
     query heads in a row. Query head h uses kv head h // n_rep, so repeat
     each head n_rep times in place (np.repeat on axis 0, not np.tile)."""
-    raise NotImplementedError("repeat_kv (TestAttention)")
+    if n_rep == 1:
+        return x  # the test wants the same object back
+    return np.repeat(x, n_rep, axis=0)
 
 
 def attention(
     x: np.ndarray,  # (T, dim)  rms-normed new tokens
-    p: Dict[str, np.ndarray],  # weights: "layers.{i}.wq" (H*D, dim), "layers.{i}.wk" (KVH*D, dim), ...
+    p: Dict[
+        str, np.ndarray
+    ],  # weights: "layers.{i}.wq" (H*D, dim), "layers.{i}.wk" (KVH*D, dim), ...
     i: int,  # block index
     cfg: LlamaConfig,
     cos: np.ndarray,  # (max_pos, D)
@@ -169,7 +190,35 @@ def attention(
        Sprint 5's offset; softmax; @ v; merge heads; @ wo.T
 
     p[f"layers.{i}.wq"] etc. (see expected_shapes). Keep float32."""
-    raise NotImplementedError("attention (TestAttention)")
+    T = x.shape[0]
+    H, KVH, D = cfg.n_head, cfg.n_kv_head, cfg.head_dim
+
+    # q, k, v for the new tokens. Weights are (out, in), so .T
+    q = (x @ p[f"layers.{i}.wq"].T).reshape(T, H, D).transpose(1, 0, 2)  # (H, T, D)
+    k = (x @ p[f"layers.{i}.wk"].T).reshape(T, KVH, D).transpose(1, 0, 2)  # (KVH, T, D)
+    v = (x @ p[f"layers.{i}.wv"].T).reshape(T, KVH, D).transpose(1, 0, 2)  # (KVH, T, D)
+
+    # real positions: if the cache holds 4 tokens, the new ones are 4, 5, ...
+    start = cache.length if cache is not None else 0
+    positions = np.arange(start, start + T)
+
+    # rotate q and k (not v), then store k already rotated
+    q = apply_rope(q, cos, sin, positions)
+    k = apply_rope(k, cos, sin, positions)
+    if cache is not None:
+        k, v = cache.update(i, k, v)  # (KVH, start + T, D): old + new
+
+    # share: each k/v head serves H // KVH query heads
+    k = repeat_kv(k, H // KVH)  # (H, start + T, D)
+    v = repeat_kv(v, H // KVH)
+
+    scores = q @ k.transpose(0, 2, 1) / math.sqrt(D)  # (H, T, start + T)
+    mask = np.triu(np.ones((T, k.shape[1]), dtype=bool), k=start + 1)
+    scores = np.where(mask, -np.inf, scores)  # no looking ahead
+
+    out = softmax(scores) @ v  # (H, T, D)
+    out = out.transpose(1, 0, 2).reshape(T, H * D)  # glue heads: (T, dim)
+    return (out @ p[f"layers.{i}.wo"].T).astype(np.float32)
 
 
 # ---- weights ------------------------------------------------------------------
@@ -182,13 +231,19 @@ def expected_shapes(
     kv = cfg.n_kv_head * cfg.head_dim
     for i in range(cfg.n_layer):
         L = f"layers.{i}."
-        s.update({
-            L + "attn_norm": (cfg.dim,), L + "mlp_norm": (cfg.dim,),
-            L + "wq": (cfg.dim, cfg.dim), L + "wk": (kv, cfg.dim), L + "wv": (kv, cfg.dim),
-            L + "wo": (cfg.dim, cfg.dim),
-            L + "w_gate": (cfg.hidden, cfg.dim), L + "w_up": (cfg.hidden, cfg.dim),
-            L + "w_down": (cfg.dim, cfg.hidden),
-        })
+        s.update(
+            {
+                L + "attn_norm": (cfg.dim,),
+                L + "mlp_norm": (cfg.dim,),
+                L + "wq": (cfg.dim, cfg.dim),
+                L + "wk": (kv, cfg.dim),
+                L + "wv": (kv, cfg.dim),
+                L + "wo": (cfg.dim, cfg.dim),
+                L + "w_gate": (cfg.hidden, cfg.dim),
+                L + "w_up": (cfg.hidden, cfg.dim),
+                L + "w_down": (cfg.dim, cfg.hidden),
+            }
+        )
     if not cfg.tied:
         s["lm_head"] = (cfg.vocab_size, cfg.dim)
     return s
@@ -211,7 +266,9 @@ HF_NAMES = {
 
 
 def map_hf_names(
-    tensors: Dict[str, np.ndarray],  # raw HF names: "model.layers.0.self_attn.q_proj.weight", ...
+    tensors: Dict[
+        str, np.ndarray
+    ],  # raw HF names: "model.layers.0.self_attn.q_proj.weight", ...
     cfg: LlamaConfig,
 ) -> Dict[str, np.ndarray]:  # our names -> float32, shapes as expected_shapes(cfg)
     """Hugging Face Llama names -> this file's names, as strict as Sprint 4:
@@ -224,7 +281,43 @@ def map_hf_names(
 
     Missing -> KeyError, wrong shape or unknown name -> ValueError.
     Return float32 arrays."""
-    raise NotImplementedError("map_hf_names (TestLoading)")
+    out = {}
+    for name, arr in tensors.items():
+        # 1. things we skip
+        if name.endswith("rotary_emb.inv_freq"):
+            continue  # a cached RoPE table; you build your own
+        if name == "lm_head.weight":
+            if cfg.tied:
+                continue  # tied: the head reuses `embed`
+            ours = "lm_head"
+
+        # 2. per-layer weights: "model.layers.3.mlp.up_proj.weight"
+        elif name.startswith("model.layers."):
+            _, _, i, rest = name.split(
+                ".", 3
+            )  # -> "model", "layers", "3", "mlp.up_proj.weight"
+            if rest not in HF_NAMES:
+                raise ValueError(f"unknown tensor {name}")
+            ours = f"layers.{i}.{HF_NAMES[rest]}"  # -> "layers.3.w_up"
+
+        # 3. top-level weights: "model.embed_tokens.weight", "model.norm.weight"
+        elif name.startswith("model.") and name[len("model.") :] in HF_NAMES:
+            ours = HF_NAMES[name[len("model.") :]]  # -> "embed", "norm"
+        else:
+            raise ValueError(f"unknown tensor {name}")
+
+        out[ours] = np.asarray(arr, dtype=np.float32)
+
+    # 4. strict checks: everything present, right shapes, nothing extra
+    for ours, shape in expected_shapes(cfg).items():
+        if ours not in out:
+            raise KeyError(f"missing {ours}")
+        if out[ours].shape != shape:
+            raise ValueError(f"{ours}: expected {shape}, got {out[ours].shape}")
+    extra = set(out) - set(expected_shapes(cfg))
+    if extra:
+        raise ValueError(f"unexpected tensors {sorted(extra)}")
+    return out
 
 
 def random_params(
@@ -233,9 +326,14 @@ def random_params(
     scale: float = 0.1,
 ) -> Dict[str, np.ndarray]:
     rng = np.random.default_rng(seed)
-    return {k: (np.ones(s, np.float32) if k.endswith("norm") else
-                (rng.standard_normal(s) * scale).astype(np.float32))
-            for k, s in expected_shapes(cfg).items()}
+    return {
+        k: (
+            np.ones(s, np.float32)
+            if k.endswith("norm")
+            else (rng.standard_normal(s) * scale).astype(np.float32)
+        )
+        for k, s in expected_shapes(cfg).items()
+    }
 
 
 # ---- the model ----------------------------------------------------------------
@@ -253,13 +351,19 @@ class Llama:
     @classmethod
     def from_dir(cls, path: str) -> "Llama":
         cfg = LlamaConfig.from_json(os.path.join(path, "config.json"))
-        return cls(cfg, map_hf_names(load_safetensors(os.path.join(path, "model.safetensors")), cfg))
+        return cls(
+            cfg,
+            map_hf_names(
+                load_safetensors(os.path.join(path, "model.safetensors")), cfg
+            ),
+        )
 
     def new_cache(self, max_len: Optional[int] = None) -> "KVCache":
         """Sprint 5's KVCache, sized for the KV heads only."""
         c = self.cfg
         return sprint("sprint-05-kv-cache").kv_cache.KVCache(
-            c.n_layer, c.n_kv_head, c.head_dim, max_len or c.max_pos)
+            c.n_layer, c.n_kv_head, c.head_dim, max_len or c.max_pos
+        )
 
     def forward(
         self,
@@ -274,7 +378,22 @@ class Llama:
                      x = x + swiglu(rms_norm(x, mlp_norm))
         then rms_norm(x, norm), and logits = x @ embed.T (tied) or
         x @ lm_head.T."""
-        raise NotImplementedError("forward (TestModel)")
+        c, p = self.cfg, self.p
+        x = p["embed"][np.asarray(ids)]  # (T, dim): no position table, RoPE does it
+        for i in range(c.n_layer):
+            L = f"layers.{i}."
+            x = x + attention(
+                rms_norm(x, p[L + "attn_norm"], c.eps), p, i, c, self.cos, self.sin, cache
+            )
+            x = x + swiglu(
+                rms_norm(x, p[L + "mlp_norm"], c.eps),
+                p[L + "w_gate"], p[L + "w_up"], p[L + "w_down"],
+            )
+        if cache is not None:
+            cache.advance(len(ids))  # once, after every layer has written its k, v
+        x = rms_norm(x, p["norm"], c.eps)
+        head = p["embed"] if c.tied else p["lm_head"]  # tied: reuse the embedding
+        return (x @ head.T).astype(np.float32)  # (T, vocab)
 
     def generate(
         self,

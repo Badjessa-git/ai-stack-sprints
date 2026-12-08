@@ -70,7 +70,27 @@ make serve          # SmolLM behind your Sprint 6 server, then curl it
 
 ## Results
 
-Reference solution, dev Mac, 2 threads (`make compare`). Bits per byte,
+### Yours (M4 Pro)
+
+`make compare`, 2026-12-08, run **while the Sprint 6.5 training run was using
+the GPU**. Bits per byte aren't affected by that; tokens/sec is, so re-run after
+training before the post. `make test-real`: 4/4, including " Paris".
+
+| Model | Params | WikiText-103 | This repo's READMEs | Decode | KV cache / token |
+|---|---|---|---|---|---|
+| GPT-2 small (2019) | 124M | **1.138** | 1.799 | 179 tokens/sec | 72 KB |
+| SmolLM-135M (2024) | 135M | 1.172 | **1.442** | 117 tokens/sec | 45 KB |
+
+- WikiText: about even (3%). READMEs: SmolLM uses 0.36 fewer bits per byte,
+  about 1.28× more probability on each next byte. Training data, not size.
+- GPT-2 decodes 1.5× faster (12 wide layers vs 30 thin ones). SmolLM's KV
+  cache is 37% smaller (GQA).
+- The README numbers are lower than the reference's below because the
+  READMEs have grown since. Compare models within one run only.
+
+### Reference solution, dev Mac, 2 threads
+
+`make compare`. Bits per byte,
 lower is better:
 
 | Model | Params | WikiText-103 | This repo's READMEs | Decode | KV cache / token |
@@ -112,8 +132,11 @@ lower is better:
   the tokenizer's `encode` loop, `src/engine.py`, `serve.py`,
   `data/download_smollm.py`, `benchmarks/compare.py`, the Makefile,
   `POST.md`.
-- **Hand-written:** RMSNorm, SiLU, SwiGLU, the RoPE tables and rotation,
-  `repeat_kv`, GQA attention, weight mapping, `forward`, and the
+- **Hand-written:** RMSNorm, SiLU, SwiGLU, the RoPE tables and
+  `apply_rope` (bugs pointed out by AI, then fixed by AI on request).
+- **AI wrote in chat, you typed in:** `repeat_kv`, GQA `attention`,
+  `map_hf_names`.
+- **AI wrote into the file, on request:** `Llama.forward`, and the
   `tokenizer.json` loader with the digit split.
 
 ## Post status
