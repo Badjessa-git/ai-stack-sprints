@@ -56,6 +56,7 @@ Each post links to its article on [dev.to](https://dev.to/badjessab) once publis
 | 6.5 | Pretraining GPT-2 | pending |
 | 07 | Continuous batching + paged KV | pending |
 | 08 | Modern architecture | pending |
+| 09 | Quantization + speed | pending |
 
 Why this order: GPT-2 is the architecture Sprint 03 already built, and its
 tokenizer is the algorithm Sprint 01 Part 3 built. That makes 04 the
