@@ -19,8 +19,9 @@ solution, which is not in the repo. The stubs fail only with
 
 **Where things stand (2026-12-08):** Sprints 01–07 are written by hand and pass
 their tests (3.5 is optional and not started). Sprint 08 passes too, but with
-more AI-written code (see its README). Sprint 6.5's code is done and its
-training run is at 93%. Sprint 09 is the next code. The Posts table below
+more AI-written code (see its README). Sprint 09 passes its 18 tests; its
+bit packing and int4 code were walked through in chat and typed in. Sprint
+6.5's code is done and its training run is at 93%. Sprint 10 is next. The Posts table below
 tracks the articles.
 
 Status key: ✅ done · 🟡 in progress · ▶️ next · ⬜ not started.
@@ -37,7 +38,7 @@ Status key: ✅ done · 🟡 in progress · ▶️ next · ⬜ not started.
 | 6.5 | [Pretraining GPT-2](sprint-06b-pretraining/) *(mini-sprint)* | GPT-2 in PyTorch, gradient accumulation, LR schedule, export to Sprint 4's format | **Your own 124M model, trained from scratch on FineWeb-Edu**, raced against OpenAI's GPT-2 | 🟡 |
 | 07 | [Continuous batching + paged KV](sprint-07-batching/) | Scheduler simulator, block allocator, batched decode, preemption | 4 clients: 55 → 101 tokens/sec (measured: 124 → 238 tokens/sec, 348 at 8 clients) | ✅ |
 | 08 | [Modern architecture](sprint-08-modern-arch/) | RMSNorm, RoPE, SwiGLU, GQA; `tokenizer.json` | **SmolLM-135M served from your code** ("...is Paris.") | ✅ |
-| 09 | [Quantization + speed](sprint-09-quantization/) | int8 per-channel, int4 per-group, nibble packing, a decode profiler | Half the size, same text | ▶️ |
+| 09 | [Quantization + speed](sprint-09-quantization/) | int8 per-channel, int4 per-group, nibble packing, a decode profiler | Half the size, same text | ✅ |
 
 ### Posts
 
@@ -66,7 +67,7 @@ models are built.
 
 | # | Sprint | You build by hand | Post (working title) | Status |
 |---|--------|-------------------|----------------------|--------|
-| 10 | [Vector search](sprint-10-vector-search/) | Brute force, k-means/IVF, HNSW with the neighbour heuristic | Recall vs latency: the only chart that matters | ⬜ |
+| 10 | [Vector search](sprint-10-vector-search/) | Brute force, k-means/IVF, HNSW with the neighbour heuristic | Recall vs latency: the only chart that matters | ▶️ |
 | 11 | [Hybrid retrieval + RAG](sprint-11-hybrid-retrieval/) | Inverted index, BM25, SIF embeddings, RRF; RAG against your server | RAG is a search problem wearing a chatbot costume | ⬜ |
 | 12 | [LSM-tree KV store](sprint-12-lsm-tree/) | WAL, SSTables, Bloom filters, compaction, crash recovery | Write fast, read… complicated | ⬜ |
 

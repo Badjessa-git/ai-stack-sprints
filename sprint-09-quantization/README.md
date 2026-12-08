@@ -110,8 +110,13 @@ The shares are what to compare.)
 - **Scaffold:** this README, all tests, `QuantizedParams.__init__`,
   `__contains__` and its choice of which weights to quantize, the
   benchmarks (`quality.py`, `profile_decode.py`), the Makefile, `POST.md`.
-- **Hand-written:** int8 and int4 quantize/dequantize, nibble packing,
-  `from_params`, `__getitem__`, `nbytes`.
+- **Hand-written:** int8 quantize/dequantize, `from_params`,
+  `__getitem__`, `nbytes` (AI pointed out bugs, you fixed them).
+- **Walked through in chat, then typed in:** nibble packing
+  (`pack_int4` / `unpack_int4`) and int4 quantize/dequantize. AI showed
+  the code and explained each line.
+- **Benchmarks:** not yet run on this code (the 6.5 training run is using
+  the machine; timings would be skewed).
 
 ## Post status
 
