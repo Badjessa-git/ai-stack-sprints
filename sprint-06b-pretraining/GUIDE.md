@@ -640,7 +640,7 @@ Yes, (3072, 768) · no, (768,) · no, (1024, 768) · yes, (768, 768): same shape
 
 `make smoke` (2 minutes, tiny model) proves data, checkpoint, eval and export work. `make train` starts the real run (`caffeinate` keeps the Mac awake; Ctrl-C saves, re-running resumes). Its settings, from `runs/fineweb-124m/config.json`: 124M parameters, context 1,024, 524,288 tokens per step (64 × 8 × 1,024), 4,769 steps, peak lr 6e-4 with 238 warmup steps, bf16 autocast, eval every 100 steps.
 
-From `runs/fineweb-124m/train.log` (started 2026-12-01 20:38, read at step 4,710 on 2026-12-08):
+From `runs/fineweb-124m/train.log` (started 2026-12-01 20:38, finished 2026-12-08):
 
 | step | train loss | val_loss | lr | grad norm | sample after "The capital of France is" |
 |---|---|---|---|---|---|
@@ -652,6 +652,7 @@ From `runs/fineweb-124m/train.log` (started 2026-12-01 20:38, read at step 4,710
 | 3,000 | 3.3844 | 3.4148 | 2.39e-4 | 0.28 | "located in the southeast of France, on the coast of the Mediterranean Sea" |
 | 4,000 | 3.2977 | 3.3359 | 9.76e-5 | 0.26 | |
 | 4,700 | | 3.3099 | | | "located in the region of Antwerp." |
+| 4,769 (end) | 3.2528 | 3.3090 | 6.00e-5 | 0.26 | "the largest and most popular tourist destination with over 5,000 residents." |
 
 **What it tells you:**
 - **The loss falls in two phases.** From 11.0 to 3.9 in the first 1,000 steps (word frequencies, then grammar), then only 0.6 more over the next 3,700.
@@ -710,7 +711,14 @@ Columns: mean micro-batch loss, `lr_at(step - 1)`, grad norm before clipping, to
 
 ### `make bpb`
 
-Runs the exported model and OpenAI's GPT-2 through Sprint 4's NumPy code on the same WikiText-103 text, in bits per byte. Not run yet for this model (the run hasn't finished). The README's references: OpenAI GPT-2 small about 1.12, the best Sprint 3 model 1.253.
+Runs the exported model and OpenAI's GPT-2 through Sprint 4's NumPy code on the same text, in bits per byte. Measured 2026-12-09 on the finished model (the FineWeb-Edu row uses the same `bpb()` on the first 32,768 ids of `val.bin`):
+
+| Eval text | Yours (fineweb-124m) | OpenAI GPT-2 small |
+|---|---|---|
+| FineWeb-Edu held-out (`val.bin`) | 0.995 | 0.991 |
+| WikiText-103 (`make bpb`) | 1.250 | 1.103 |
+
+**What this tells you:** same architecture, same size, about 40× less data, and the two models tie on the kind of text yours trained on. On Wikipedia yours is 13% worse: OpenAI's WebText is broader than FineWeb-Edu's educational pages. The gap is the data, not the code. (Your best Sprint 3 model scored 1.253 on WikiText; it was tuned on that text, this model never saw it.)
 
 #### Questions
 

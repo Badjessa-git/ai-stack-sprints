@@ -72,14 +72,15 @@ make serve          # SmolLM behind your Sprint 6 server, then curl it
 
 ### Yours (M4 Pro)
 
-`make compare`, 2026-12-08, run **while the Sprint 6.5 training run was using
-the GPU**. Bits per byte aren't affected by that; tokens/sec is, so re-run after
-training before the post. `make test-real`: 4/4, including " Paris".
+`make compare`, re-run 2026-12-09 on an idle machine (after the Sprint 6.5
+run). `make test-real`: 4/4, including " Paris".
 
 | Model | Params | WikiText-103 | This repo's READMEs | Decode | KV cache / token |
 |---|---|---|---|---|---|
-| GPT-2 small (2019) | 124M | **1.138** | 1.799 | 179 tokens/sec | 72 KB |
-| SmolLM-135M (2024) | 135M | 1.172 | **1.442** | 117 tokens/sec | 45 KB |
+| GPT-2 small (2019) | 124M | **1.138** | 1.799 | 220 tokens/sec | 72 KB |
+| SmolLM-135M (2024) | 135M | 1.172 | **1.442** | 148 tokens/sec | 45 KB |
+
+(During training, 2026-12-08: 179 and 117 tokens/sec. Bits per byte didn't change.)
 
 - WikiText: about even (3%). READMEs: SmolLM uses 0.36 fewer bits per byte,
   about 1.28× more probability on each next byte. Training data, not size.

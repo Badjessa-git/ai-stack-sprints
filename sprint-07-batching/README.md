@@ -76,22 +76,34 @@ make load          # (another terminal) 1, 4, 8 concurrent clients
 
 ### Yours (M4 Pro)
 
-**Real server, 24 tokens per request** (`make load`), 2026-12-02. These were
-measured **while the Sprint 6.5 training run was using the GPU**, so they're
-a bit low. Re-run once it's finished, before the post.
+**Real server** (`make load`), re-run 2026-12-09 on an idle machine (after
+the Sprint 6.5 run finished). `serve_batched.py` uses 4 threads.
 
 | Clients | TTFT p50 | TTFT max | Latency p50 | Latency max | Tokens/sec |
 |---------|----------|----------|-------------|-------------|------------|
-| 1 | 0.06 s | 0.06 s | 0.27 s | 0.27 s | 124.1 |
-| 4 | 0.05 s | 0.08 s | 0.55 s | 0.55 s | 237.9 |
-| 8 | 0.06 s | 0.11 s | 0.76 s | 0.76 s | 348.1 |
+| 1 | 0.02 s | 0.02 s | 0.18 s | 0.18 s | 179.2 |
+| 4 | 0.03 s | 0.04 s | 0.40 s | 0.40 s | 328.7 |
+| 8 | 0.05 s | 0.08 s | 0.55 s | 0.55 s | 482.5 |
 
-- Throughput: 1.9× at 4 clients and 2.8× at 8. TTFT stays at or below
-  0.11 s. (In Sprint 6, client 4 waited 1.44 s in the reference run.)
-- Open question: 1 client gets 124 tokens/sec here vs **191** in your
-  Sprint 6. Likely causes are paging's per-step gather, losing NumPy's
-  one-row matrix-vector shortcut, and the training run. `make batch-speed`
-  shows whether the decode step itself is slower.
+(The 2026-12-02 run during training got 124 / 238 / 348.)
+
+**One batched decode step** (`make batch-speed`, no thread limit set), 2026-12-09:
+
+| Batch | Step | Tokens/sec |
+|-------|------|------------|
+| 1 | 5.0 ms | 200 |
+| 2 | 11.0 ms | 181 |
+| 4 | 11.5 ms | 349 |
+| 8 | 15.4 ms | 518 |
+| 16 | 22.3 ms | 717 |
+
+- Throughput: 1.8× at 4 clients and 2.7× at 8. TTFT stays at or below
+  0.08 s. (In Sprint 6, client 4 waited 1.44 s in the reference run.)
+- The open question (124 vs Sprint 6's 191 at 1 client) was mostly the
+  training run: idle, it's 179. The decode step alone does 200 at batch 1,
+  so the server adds ~10%. Batch 2 is *slower* per token than batch 1
+  (181 vs 200): batch 1 gets NumPy's matrix-vector shortcut, and from 2 rows
+  up it's matrix-matrix. Batching pays off from 4 rows.
 
 ### Reference solution, dev Mac, 2 threads
 
