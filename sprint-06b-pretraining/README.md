@@ -78,9 +78,23 @@ bfloat16 autocast. `pretrain.py --help` lists the knobs.
 | | |
 |---|---|
 | Training speed, 124M, M4 Pro GPU (`make speed`) | ~4,370 tokens/sec bf16, ~4,170 fp32 → 2.5B tokens in ~6.6 days |
-| Your model, WikiText-103 bits/byte (`make bpb`) | (after the run) |
-| OpenAI GPT-2 small, same eval | ~1.12 |
+| Your model, WikiText-103 bits/byte (`make bpb`) | **1.250** |
+| OpenAI GPT-2 small, same eval | 1.103 (measured with your model, ~1.12 earlier) |
 | Your best Sprint 3 model, same eval | 1.253 |
+| Your model, FineWeb-Edu held-out `val.bin` (32,768 tokens) | **0.995** |
+| OpenAI GPT-2 small, same eval | 0.991 |
+| Final train / val loss | 3.2528 / 3.3090 (step 4,769) |
+
+Run finished 2026-12-08: 4,769 steps, 2.5B tokens, ~6.6 days at ~4,400
+tokens/sec on the M4 Pro. Measured 2026-12-09.
+
+**What the two evals say:** on the kind of text it trained on, your model
+matches OpenAI's GPT-2 (0.995 vs 0.991) on ~40× less data (2.5B tokens vs
+~100B). On Wikipedia it's 13% worse (1.250 vs 1.103): GPT-2's WebText is
+broader, FineWeb-Edu is educational web pages. Same architecture, same
+size: the gap is the data, not the code. The FineWeb-Edu eval isn't a
+`make` target yet; it's `bpb()` from `benchmarks/bpb.py` run on the first
+32,768 ids of `data/fineweb-edu/val.bin`.
 
 ## Before writing the post
 
